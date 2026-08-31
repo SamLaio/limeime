@@ -26,8 +26,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-sdk tools:overrideLibrary="androidx.credentials" />
-
     <!-- Queries declaration for Android 11+ (API 30+) package visibility -->
     <!-- Required for querying activities that can handle Storage Access Framework intents -->
     <queries>

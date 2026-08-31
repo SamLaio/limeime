@@ -10,7 +10,7 @@ Lime-sam-unkeepass 版本以 Android 21 至 36 相容性、輸入法核心穩定
 
 ### 最新版本
 
-- 版本：v0.5
+- 版本：v0.6
 - APK：`LIME-SAM-UNKEEPASS.apk`
 
 ## 版本與相容性
@@ -28,6 +28,7 @@ Lime-sam-unkeepass 版本以 Android 21 至 36 相容性、輸入法核心穩定
 - 匯入 `.limedb` 時會對齊來源與目標欄位，避免不同資料庫 schema 造成匯入失敗。
 - 支援候選列 Emoji 按鈕、Emoji 搜尋與內建 Emoji 資料表。
 - 支援 Lime-sam-unkeepass 鍵盤內建語音輸入；若未授權麥克風，仍可改用系統或 Google 語音輸入。
+- 英文、URL 與電子郵件鍵盤支援連按兩下 Shift 鎖定大寫；按一下 Shift 可解除鎖定。
 - 設定頁已改為新版導覽、資料庫管理流程與深色模式設計系統，並集中管理主要界面文字資源。
 
 ## 隱私與安全性
@@ -83,7 +84,7 @@ Lime-sam-unkeepass 鍵盤可直接使用內建語音輸入。第一次使用時�
 
 - 裝置品牌與型號（例如：Samsung Galaxy S23）
 - Android 版本與 API 等級（例如：Android 14 / API 34）
-- App 版本（例如：v0.5）
+- App 版本（例如：v0.6）
 - 安裝來源（GitHub Release 或歷史版本 APK）
 - 問題發生步驟與預期結果
 - 實際結果與錯誤訊息（若有）

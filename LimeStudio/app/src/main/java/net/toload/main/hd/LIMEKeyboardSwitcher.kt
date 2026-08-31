@@ -576,7 +576,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
 
 
     val isAlphabetMode: Boolean
-        get() = false
+        get() = isAlphabetKeyboardMode(isChinese, isSymbols, keyboardMode)
 
     fun toggleShift() {
         if (DEBUG) Log.i(TAG, "toggleShift() KBMODE mode:" + this.keyboardMode)
@@ -667,6 +667,12 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         const val MODE_URL: Int = 4
         const val MODE_EMAIL: Int = 5
         const val MODE_IM: Int = 6
+
+        @JvmStatic
+        fun isAlphabetKeyboardMode(isChinese: Boolean, isSymbols: Boolean, keyboardMode: Int): Boolean {
+            return !isChinese && !isSymbols &&
+                (keyboardMode == MODE_TEXT || keyboardMode == MODE_URL || keyboardMode == MODE_EMAIL)
+        }
 
         const val MODE_TEXT_QWERTY: Int = 0
         const val MODE_TEXT_ALPHA: Int = 1

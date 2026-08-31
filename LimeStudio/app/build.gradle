@@ -25,22 +25,37 @@ plugins {
     id 'com.android.application'
 }
 
-android {
-    namespace 'net.toload.main.hd'
-    signingConfigs {
-    }
-    compileSdkVersion 36
-    defaultConfig {
-        applicationId "tw.idv.sam.lime.unkeepass"
+def releaseStorePath = System.getenv('SIGNING_STORE_FILE')
+def releaseStorePassword = System.getenv('SIGNING_STORE_PASSWORD')
+def releaseKeyAlias = System.getenv('SIGNING_KEY_ALIAS')
+def releaseKeyPassword = System.getenv('SIGNING_KEY_PASSWORD')
+def releaseSigningConfigured = releaseStorePath && releaseStorePassword && releaseKeyAlias &&
+    releaseKeyPassword && file(releaseStorePath).isFile()
 
-        minSdkVersion 21
-        targetSdkVersion 36
-        versionCode 5
-        versionName '0.5'
+android {
+    namespace = 'net.toload.main.hd'
+    signingConfigs {
+        release {
+            if (releaseSigningConfigured) {
+                storeFile = file(releaseStorePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "tw.idv.sam.lime.unkeepass"
+
+        minSdk = 21
+        targetSdk = 36
+        versionCode = 6
+        versionName = '0.6'
 
         //multiDexEnabled = true
 
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         tasks.withType(JavaCompile).configureEach {
             options.compilerArgs += ["-Xlint:deprecation"]
 
@@ -50,15 +65,16 @@ android {
     }
     buildTypes {
         release {
-            minifyEnabled true
-            shrinkResources true
+            signingConfig = signingConfigs.release
+            minifyEnabled = true
+            shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            enableUnitTestCoverage false
-            enableAndroidTestCoverage false
+            enableUnitTestCoverage = false
+            enableAndroidTestCoverage = false
         }
         debug {
-            enableUnitTestCoverage true
-            enableAndroidTestCoverage true
+            enableUnitTestCoverage = true
+            enableAndroidTestCoverage = true
         }
     }
     productFlavors {
@@ -69,13 +85,13 @@ android {
         }
     }
     lint {
-        abortOnError false
+        abortOnError = false
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_11
-        targetCompatibility JavaVersion.VERSION_11
-        coreLibraryDesugaringEnabled true
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+        coreLibraryDesugaringEnabled = true
     }
 
     sourceSets {

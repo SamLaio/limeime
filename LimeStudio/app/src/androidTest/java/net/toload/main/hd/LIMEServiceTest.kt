@@ -575,6 +575,16 @@ open class LIMEServiceTest {
         assertTrue(state.shifted)
         assertTrue(state.capsLock)
     }
+
+    @Test
+    fun alphabetKeyboardModeIncludesEnglishLayoutsOnly() {
+        assertTrue(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(false, false, LIMEKeyboardSwitcher.MODE_TEXT))
+        assertTrue(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(false, false, LIMEKeyboardSwitcher.MODE_URL))
+        assertTrue(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(false, false, LIMEKeyboardSwitcher.MODE_EMAIL))
+        assertFalse(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(true, false, LIMEKeyboardSwitcher.MODE_TEXT))
+        assertFalse(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(false, true, LIMEKeyboardSwitcher.MODE_TEXT))
+        assertFalse(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(false, false, LIMEKeyboardSwitcher.MODE_PHONE))
+    }
     @Test
     fun imPickerSelectionShowsSelectedImNameToast() {
         var helper: MockInputMethodServiceHelper = MockInputMethodServiceHelper()

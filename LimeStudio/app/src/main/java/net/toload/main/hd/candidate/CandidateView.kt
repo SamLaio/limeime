@@ -44,7 +44,6 @@ import android.os.Message
 import android.util.AttributeSet
 import android.util.Log
 import android.util.TypedValue
-import android.view.Display
 import android.view.GestureDetector
 import android.view.GestureDetector.SimpleOnGestureListener
 import android.view.Gravity
@@ -786,6 +785,31 @@ open class CandidateView @Suppress("deprecation") constructor(
         mHandler.dismissCandidatePopup(0)
     }
 
+    private fun updateScreenSize(wm: WindowManager) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val metrics = wm.currentWindowMetrics
+                mScreenWidth = metrics.bounds.width()
+                mScreenHeight = metrics.bounds.height()
+                if (mScreenWidth > 0 && mScreenHeight > 0) {
+                    return
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "讀取候選列螢幕尺寸失敗，改用相容 API", t)
+            }
+        }
+
+        updateScreenSizeFromDefaultDisplay(wm)
+    }
+
+    @Suppress("deprecation")
+    private fun updateScreenSizeFromDefaultDisplay(wm: WindowManager) {
+        val screenSize = Point()
+        wm.defaultDisplay.getSize(screenSize)
+        mScreenWidth = screenSize.x
+        mScreenHeight = screenSize.y
+    }
+
     fun dismissComposingFromCandidate() {
         hideCandidatePopup()
         if (mService != null) {
@@ -1113,22 +1137,7 @@ open class CandidateView @Suppress("deprecation") constructor(
         }
         val r = mContext.getResources()
         val wm = mContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // API 30+ approach
-            val metrics = wm.getCurrentWindowMetrics()
-            mScreenWidth = metrics.getBounds().width()
-            mScreenHeight = metrics.getBounds().height()
-        } else {
-            // API < 30 approach - use deprecated APIs with proper suppression
-            // Both getDefaultDisplay() and getSize() are deprecated but necessary for API < 30
-            @Suppress("deprecation") val display = wm.getDefaultDisplay()
-            val screenSize = Point()
-            @Suppress("DEPRECATION")
-            display.getSize(screenSize)
-            mScreenWidth = screenSize.x
-            mScreenHeight = screenSize.y
-        }
+        updateScreenSize(wm)
 
         mVerticalPadding =
             (r.getDimensionPixelSize(R.dimen.candidate_vertical_padding) * mLIMEPref.getFontSize()).toInt()
