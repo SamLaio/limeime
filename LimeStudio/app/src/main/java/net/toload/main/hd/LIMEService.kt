@@ -897,7 +897,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                 mEnglishOnly = true
                 mKeyboardSwitcher!!.setKeyboardMode(
                     activeIM,
-                    getRestrictedFieldKeyboardMode(attribute.inputType), mImeOptions, false,
+                    getNumberFieldKeyboardMode(isKeepassImeEnabled()), mImeOptions, false,
                     getRestrictedFieldSymbolFlag(attribute.inputType), false
                 )
             }
@@ -2098,6 +2098,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             switchToNextActivatedIM(true)
         } else if (primaryCode == LIMEKeyboardView.KEYCODE_PREV_IM) {
             switchToNextActivatedIM(false)
+        } else if (primaryCode == LIMEKeyboardView.KEYCODE_KEEPASS) {
+            startKeepassImeFlow()
         } else if (primaryCode == LIME.KEYCODE_EMOJI_PANEL) {
             showEmojiKeyboard()
         } else if (primaryCode == LIME.KEYCODE_EMOJI_ABC) {
@@ -7247,6 +7249,15 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                 return LIMEKeyboardSwitcher.MODE_PHONE
             }
             return LIMEKeyboardSwitcher.MODE_TEXT
+        }
+
+        @JvmStatic
+        fun getNumberFieldKeyboardMode(keepassEnabled: Boolean): Int {
+            return if (keepassEnabled) {
+                LIMEKeyboardSwitcher.MODE_NUMBER_KEEPASS
+            } else {
+                LIMEKeyboardSwitcher.MODE_PHONE
+            }
         }
 
         @JvmStatic

@@ -209,5 +209,6 @@ class LIMEKeyboardView : LIMEKeyboardBaseView {
         const val KEYCODE_SPACE_LONGPRESS = -102
         const val KEYCODE_NEXT_IM = -104
         const val KEYCODE_PREV_IM = -105
+        const val KEYCODE_KEEPASS = -106
     }
 }

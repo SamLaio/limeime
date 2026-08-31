@@ -235,6 +235,7 @@ captures/
 output-metadata.json
 local.properties
 LimeStudio/app/release/
+LimeStudio/release/
 LimeStudio/gradle/gradle-daemon-jvm.properties
 
 #############

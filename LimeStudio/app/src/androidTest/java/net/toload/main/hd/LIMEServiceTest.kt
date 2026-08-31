@@ -575,6 +575,16 @@ open class LIMEServiceTest {
         assertTrue(state.shifted)
         assertTrue(state.capsLock)
     }
+
+    @Test
+    fun alphabetKeyboardModeIncludesEnglishLayoutsOnly() {
+        assertTrue(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(false, false, LIMEKeyboardSwitcher.MODE_TEXT))
+        assertTrue(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(false, false, LIMEKeyboardSwitcher.MODE_URL))
+        assertTrue(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(false, false, LIMEKeyboardSwitcher.MODE_EMAIL))
+        assertFalse(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(true, false, LIMEKeyboardSwitcher.MODE_TEXT))
+        assertFalse(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(false, true, LIMEKeyboardSwitcher.MODE_TEXT))
+        assertFalse(LIMEKeyboardSwitcher.isAlphabetKeyboardMode(false, false, LIMEKeyboardSwitcher.MODE_PHONE))
+    }
     @Test
     fun imPickerSelectionShowsSelectedImNameToast() {
         var helper: MockInputMethodServiceHelper = MockInputMethodServiceHelper()
@@ -7700,6 +7710,8 @@ open class LIMEServiceTest {
     @Test
     fun test_5_23_40_NumberAndDecimalInputsUsePhoneKeyboardRoute() {
         assertEquals("Number input should use the phone-number keyboard route", LIMEKeyboardSwitcher.MODE_PHONE, LIMEService.getRestrictedFieldKeyboardMode(EditorInfo.TYPE_CLASS_NUMBER))
+        assertEquals("KeePass-enabled number input should show the KeePass number keyboard", LIMEKeyboardSwitcher.MODE_NUMBER_KEEPASS, LIMEService.getNumberFieldKeyboardMode(true))
+        assertEquals("KeePass-disabled number input should keep the normal phone-number keyboard", LIMEKeyboardSwitcher.MODE_PHONE, LIMEService.getNumberFieldKeyboardMode(false))
         assertFalse("Number input should not use the symbol keyboard route", LIMEService.getRestrictedFieldSymbolFlag(EditorInfo.TYPE_CLASS_NUMBER))
         var decimalInputType: Int = (EditorInfo.TYPE_CLASS_NUMBER or EditorInfo.TYPE_NUMBER_FLAG_DECIMAL)
         assertEquals("Decimal input should use the phone-number keyboard route", LIMEKeyboardSwitcher.MODE_PHONE, LIMEService.getRestrictedFieldKeyboardMode(decimalInputType))
