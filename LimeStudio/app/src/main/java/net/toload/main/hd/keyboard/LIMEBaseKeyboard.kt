@@ -1023,7 +1023,11 @@ open class LIMEBaseKeyboard(
                 || (mLandScape && splitKeyboard == SPLIT_KEYBOARD_LANDSCAPD_ONLY)
                 || splitKeyboard == SPLIT_KEYBOARD_ALWAYS
 
-        loadKeyboard(context, context.getResources().getXml(xmlLayoutResId))
+        try {
+            context.resources.getXml(xmlLayoutResId).use { loadKeyboard(context, it) }
+        } catch (e: Resources.NotFoundException) {
+            Log.e(TAG, "無法開啟鍵盤版面 $xmlLayoutResId", e)
+        }
     }
 
     protected fun createArrowKeys(res: Resources?, x: Int, y: Int, verticalLayout: Boolean): Int {

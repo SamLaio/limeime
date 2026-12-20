@@ -5,6 +5,9 @@ package net.toload.main.hd
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.res.Configuration
+import android.content.res.Resources
+import android.content.res.XmlResourceParser
 import android.media.AudioManager
 import android.os.Vibrator
 import android.view.KeyEvent
@@ -4386,50 +4389,151 @@ open class LIMEServiceTest {
         }
     }
     @Test
-    fun test_5_1_3_3_OnConfigurationChanged() {
-        var limeService: LIMEService = LIMEService()
-        ensureLIMEPrefInitialized(limeService)
-        try {
-            limeService.onInitializeInterface()
-        } catch (e: Exception) {
-
+    fun test_5_1_3_3_OnConfigurationChanged() = runOnMainAndRethrow {
+        val editor = EditorInfo().apply { inputType = EditorInfo.TYPE_CLASS_TEXT }
+        val service = object : LIMEService() {
+            var visible = true
+            override fun isInputViewShown() = visible
+            override fun getCurrentInputEditorInfo() = editor
+            override fun showWindow(showInput: Boolean) {
+                fail("組態改變不應主動喚起鍵盤")
+            }
         }
-        var config: android.content.res.Configuration = android.content.res.Configuration()
-        config.orientation = android.content.res.Configuration.ORIENTATION_PORTRAIT
-        config.hardKeyboardHidden = android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
+        attachTargetContext(service)
+        service.onCreate()
         try {
-            limeService.onConfigurationChanged(config)
-        } catch (e: Exception) {
-
-        }
-        config.orientation = android.content.res.Configuration.ORIENTATION_LANDSCAPE
-        try {
-            limeService.onConfigurationChanged(config)
-        } catch (e: Exception) {
-
-        }
-        config.hardKeyboardHidden = android.content.res.Configuration.HARDKEYBOARDHIDDEN_YES
-        try {
-            limeService.onConfigurationChanged(config)
-        } catch (e: Exception) {
-
-        }
-        config.orientation = android.content.res.Configuration.ORIENTATION_UNDEFINED
-        try {
-            limeService.onConfigurationChanged(config)
-        } catch (e: Exception) {
-
-        }
-        try {
-            var orientationField: java.lang.reflect.Field = LIMEService::class.java.getDeclaredField("mOrientation")
-            orientationField.setAccessible(true)
-            orientationField.setInt(limeService, android.content.res.Configuration.ORIENTATION_LANDSCAPE)
-            config.orientation = android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            limeService.onConfigurationChanged(config)
-        } catch (e: Exception) {
-
+            service.onInitializeInterface()
+            service.setInputView(service.onCreateInputView())
+            service.onStartInput(editor, false)
+            service.onStartInputView(editor, false)
+            val config = Configuration(service.resources.configuration)
+            for (shown in listOf(true, false)) {
+                service.visible = shown
+                if (!shown) getPrivateField<View>(service, "mInputView").visibility = View.GONE
+                for (landscape in listOf(true, false)) {
+                    config.orientation = if (landscape) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+                    for (night in listOf(Configuration.UI_MODE_NIGHT_YES, Configuration.UI_MODE_NIGHT_NO)) {
+                        config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
+                        val previous = getPrivateField<View>(service, "mInputView")
+                        service.onConfigurationChanged(config)
+                        val view = getPrivateField<LIMEKeyboardView>(service, "mInputView")
+                        if (shown) {
+                            assertNotSame(previous, view)
+                            val host = getPrivateField<android.view.ViewGroup>(service, "mCandidateInInputView")
+                            assertSame(host, view.parent)
+                            assertEquals(1, (0 until host.childCount).count { host.getChildAt(it) is LIMEKeyboardView })
+                            assertEquals(View.VISIBLE, view.visibility)
+                            assertUsableKeyboard(view)
+                        } else {
+                            assertEquals(View.GONE, view.visibility)
+                        }
+                    }
+                }
+            }
+        } finally {
+            service.onDestroy()
         }
     }
+
+    private fun assertUsableKeyboard(view: LIMEKeyboardView) {
+        val keyboard = requireNotNull(view.keyboard)
+        assertTrue(keyboard.layoutParsed && keyboard.keys.isNotEmpty() && keyboard.height > 0)
+        view.measure(View.MeasureSpec.makeMeasureSpec(view.resources.displayMetrics.widthPixels, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+        assertTrue(view.measuredHeight > view.paddingTop + view.paddingBottom)
+    }
+
+    @Test
+    fun brokenLayoutFallsBackWithoutCachingPartialKeyboard() = runOnMainAndRethrow {
+        val service = LIMEService()
+        attachTargetContext(service)
+        service.onCreate()
+        try {
+            service.onInitializeInterface()
+            service.onCreateInputView()
+            val switcher = getPrivateField<LIMEKeyboardSwitcher>(service, "mKeyboardSwitcher")
+            val view = getPrivateField<LIMEKeyboardView>(service, "mInputView")
+            val original = switcher.mThemedContext
+            val res = original.resources
+            var attempts = 0
+            val broken = object : Resources(res.assets, res.displayMetrics, res.configuration) {
+                private var target: XmlResourceParser? = null
+                private var keys = 0
+                override fun getXml(id: Int): XmlResourceParser {
+                    val parser = super.getXml(id)
+                    if (id == R.xml.symbols1) {
+                        target = parser
+                        keys = 0
+                    }
+                    return parser
+                }
+
+                override fun obtainAttributes(set: android.util.AttributeSet, attrs: IntArray): android.content.res.TypedArray {
+                    if (set === target && target?.name == "Key" && attrs === R.styleable.LIMEBaseKeyboard && ++keys == 2) {
+                        attempts++
+                        throw Resources.NotFoundException("模擬第二個按鍵解析失敗")
+                    }
+                    return super.obtainAttributes(set, attrs)
+                }
+            }
+            switcher.mThemedContext = object : ContextWrapper(original) {
+                override fun getResources() = broken
+            }
+            fun symbols() = switcher.setKeyboardMode("phonetic", LIMEKeyboardSwitcher.MODE_TEXT, 0, false, true, false)
+            repeat(2) {
+                symbols()
+                assertUsableKeyboard(view)
+                assertTrue(view.keyboard!!.keys.any { it.codes.first() == 'q'.code })
+            }
+            assertEquals(2, attempts)
+            switcher.mThemedContext = original
+            symbols()
+            assertTrue(view.keyboard!!.keys.any { it.codes.first() == '@'.code })
+        } finally {
+            service.onDestroy()
+        }
+    }
+
+    @Test
+    fun symbolPagesSurviveEmojiSearchAndResetForDateTime() = runOnMainAndRethrow {
+        val service = LIMEService()
+        attachTargetContext(service)
+        service.onCreate()
+        try {
+            service.onInitializeInterface()
+            service.onCreateInputView()
+            val switcher = getPrivateField<LIMEKeyboardSwitcher>(service, "mKeyboardSwitcher")
+            fun codes() = getPrivateField<LIMEKeyboardView>(service, "mInputView").keyboard!!.keys.map { it.codes.first() }
+            fun enter(type: Int) {
+                val editor = EditorInfo().apply { inputType = type }
+                service.onStartInput(editor, false)
+                service.onStartInputView(editor, false)
+            }
+            for (page in 2..3) {
+                enter(EditorInfo.TYPE_CLASS_TEXT)
+                switcher.toggleSymbols()
+                repeat(page - 1) { switcher.switchSymbols() }
+                val before = codes()
+                assertTrue("@~【"[page - 1].code in before)
+                service.onKey(LIME.KEYCODE_EMOJI_PANEL, null)
+                LIMEService::class.java.getDeclaredMethod("enterEmojiSearchMode").apply {
+                    isAccessible = true
+                    invoke(service)
+                }
+                assertTrue(getPrivateField<Boolean>(service, "mEmojiSearchMode"))
+                assertFalse(switcher.isSymbols)
+                service.onKey(10, null)
+                assertFalse(getPrivateField<Boolean>(service, "mEmojiSearchMode"))
+                assertEquals(before, codes())
+                enter(EditorInfo.TYPE_CLASS_DATETIME)
+                assertEquals(1, switcher.symbolPage)
+                assertTrue("0123456789".all { it.code in codes() })
+            }
+        } finally {
+            service.onDestroy()
+        }
+    }
+
     @Test
     fun test_5_2_1_5_OnCreateInputView() {
         var limeService: LIMEService = LIMEService()
@@ -4534,7 +4638,9 @@ open class LIMEServiceTest {
                 assertEquals(View.VISIBLE, keyboard.visibility)
                 prefs.edit().putBoolean(key, true).commit()
                 keyDown(KeyEvent.KEYCODE_F1)
+                assertEquals(View.VISIBLE, keyboard.visibility)
                 keyDown(KeyEvent.KEYCODE_DEL)
+                assertEquals(View.VISIBLE, keyboard.visibility)
                 keyDown(KeyEvent.KEYCODE_1, KeyEvent.FLAG_SOFT_KEYBOARD)
                 assertEquals(View.VISIBLE, keyboard.visibility)
                 getPrivateField<CandidateView>(service, "mCandidateViewInInputView").forceHide()

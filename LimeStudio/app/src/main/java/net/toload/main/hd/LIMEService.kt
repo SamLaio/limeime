@@ -162,7 +162,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var mEmojiKeyboardShown = false
     private var mEmojiSourceWasEnglish = true
     private var mEmojiSourceMode = LIMEKeyboardSwitcher.MODE_TEXT
-    private var mEmojiSourceSymbols = false
+    private var mEmojiSourceSymbolPage: Int? = null
     var emojiKeyboardViewForTesting: View? = null
         private set
     private var mEmojiScroll: HorizontalScrollView? = null
@@ -818,7 +818,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                     mImeOptions,
                     false,
                     true,
-                    false
+                    false,
+                    page = null
                 )
             }
 
@@ -2140,7 +2141,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private fun showEmojiKeyboard() {
         mEmojiSourceWasEnglish = mEnglishOnly
         mEmojiSourceMode = mKeyboardSwitcher?.keyboardMode ?: LIMEKeyboardSwitcher.MODE_TEXT
-        mEmojiSourceSymbols = mKeyboardSwitcher?.isSymbols == true
+        mEmojiSourceSymbolPage = mKeyboardSwitcher?.symbolPage
         mEmojiKeyboardShown = true
         mEmojiCategoryIndex = 0
         mEmojiSearchFocused = false
@@ -2338,7 +2339,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
     private fun restoreEmojiSourceKeyboard() {
         mEnglishOnly = mEmojiSourceWasEnglish
-        mKeyboardSwitcher?.setKeyboardMode(activeIM, mEmojiSourceMode, mImeOptions, !mEnglishOnly, mEmojiSourceSymbols, false)
+        mKeyboardSwitcher?.setKeyboardMode(activeIM, mEmojiSourceMode, mImeOptions, !mEnglishOnly, mEmojiSourceSymbolPage != null, false, mEmojiSourceSymbolPage)
     }
 
     private fun renderEmojiContent(query: String?) {

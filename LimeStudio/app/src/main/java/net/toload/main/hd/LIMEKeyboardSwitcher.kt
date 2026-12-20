@@ -240,7 +240,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
                     mLIMEPref.showArrowKeys,  //Jeremy '12,5,21 add the show arrow keys option
                     mLIMEPref.splitKeyboard //Jeremy '12,5,27 add the split keyboard option
                 )
-                if (!keyboard.layoutParsed) return null
+                if (!keyboard.layoutParsed || keyboard.height <= 0) return null
                 keyboard.setKeyboardSwitcher(this)
                 if (id.mEnableShiftLock) {
                     keyboard.enableShiftLock()
@@ -422,13 +422,18 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         }
     }
 
+    val symbolPage: Int?
+        get() = if (isSymbols) mCurrentSymbolsKeyboard else null
+
+    @JvmOverloads
     fun setKeyboardMode(
         imCode: String?,
         mode: Int,
         imeOptions: Int,
         isIm: Boolean,
         isSymbol: Boolean,
-        isShift: Boolean
+        isShift: Boolean,
+        page: Int? = symbolPage
     ) {
         if (DEBUG) {
             Log.i(
@@ -442,9 +447,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
 
         // Jeremy '11,6,2.  Has to preserve these options for toggle keyboard controls.
         this.mImeOptions = imeOptions
-        if (isSymbol && !this.isSymbols) this.mCurrentSymbolsKeyboard =
-            SYMBOLS_KEYBOARD_1 //reset the symbol keyboard to first one if it's switching from non-symbol keyboards
-
+        if (isSymbol) mCurrentSymbolsKeyboard = page ?: SYMBOLS_KEYBOARD_1
         this.isSymbols = isSymbol
         this.isShifted = isShift
         if (mode != 0) this.keyboardMode = mode
@@ -544,13 +547,11 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         val inputView = mInputView ?: return
 
 
-        val keyboard: LIMEKeyboard? = getKeyboard(kid)
-
-
-        // mCurrentId = kid;
-        if (keyboard == null) {
-            Log.e(TAG, "setKeyboardMode(): unable to create keyboard for imCode=" + this.ImCode)
-            return
+        val keyboard = getKeyboard(kid) ?: run {
+            Log.e(TAG, "鍵盤版面載入失敗，改用預設英文鍵盤，xml=${kid?.mXml}")
+            getKeyboard(KeyboardId(R.xml.lime_english, KEYBOARD_MODE_NORMAL, true))
+                ?: getKeyboard(KeyboardId(R.xml.phone_number))
+                ?: return
         }
         inputView.keyboard = keyboard
 
