@@ -167,7 +167,7 @@ class CandidateInInputViewContainer(context: Context, attrs: AttributeSet?) :
                     )
                 }
             }
-            mRightButtonParent?.visibility = if (showIdleTools || showActiveChrome) View.VISIBLE else View.GONE
+            mRightButtonParent?.visibility = if (mKeyboardButton?.visibility == View.VISIBLE || showIdleTools || showActiveChrome) View.VISIBLE else View.GONE
         }
 
         super.requestLayout()
@@ -200,7 +200,7 @@ class CandidateInInputViewContainer(context: Context, attrs: AttributeSet?) :
                 mDismissButton?.visibility = if (showActiveChrome) View.VISIBLE else View.GONE
                 mEmojiButton?.visibility = if (showIdleTools) View.VISIBLE else View.GONE
                 mRightButton?.visibility = if (showIdleTools || showActiveChrome) View.VISIBLE else View.GONE
-                mRightButtonParent?.visibility = if (showIdleTools || showActiveChrome) View.VISIBLE else View.GONE
+                mRightButtonParent?.visibility = if (mKeyboardButton?.visibility == View.VISIBLE || showIdleTools || showActiveChrome) View.VISIBLE else View.GONE
 
                 val params = candidateView.layoutParams
                 if (params is LayoutParams) {

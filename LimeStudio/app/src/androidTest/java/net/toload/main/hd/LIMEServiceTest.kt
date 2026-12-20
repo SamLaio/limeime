@@ -842,21 +842,15 @@ open class LIMEServiceTest {
         }
     }
     private fun runOnMainAndRethrow(runnable: ThrowingRunnable) {
-        var failure: AtomicReference<Throwable> = AtomicReference()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync({
-    try {
-        runnable.run()
-    } catch (throwable: Throwable) {
-        failure.set(throwable)
-    }
-})
-        var throwable: Throwable = failure.get()
-        if ((throwable is Exception)) {
-            throw (throwable as Exception)
+        val failure = AtomicReference<Throwable>()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            try {
+                runnable.run()
+            } catch (throwable: Throwable) {
+                failure.set(throwable)
+            }
         }
-        if ((throwable != null)) {
-            throw AssertionError(throwable)
-        }
+        failure.get()?.let { throw it }
     }
     fun interface ThrowingRunnable {
         fun run()
@@ -4496,8 +4490,148 @@ open class LIMEServiceTest {
         assertFalse("Physical-key startup path should not render full emoji content", service.isEmojiContentRenderedForTesting)
     }
     @Test
+    fun keyboardIdIncludesShiftLock() {
+        val constructor = LIMEKeyboardSwitcher::class.java.declaredClasses.single { it.simpleName == "KeyboardId" }
+            .getDeclaredConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+        constructor.isAccessible = true
+        val plain = constructor.newInstance(1, 2, false)
+        val locked = constructor.newInstance(1, 2, true)
+        assertNotEquals(plain, locked)
+        assertEquals(locked, constructor.newInstance(1, 2, true))
+        assertEquals(locked.hashCode(), constructor.newInstance(1, 2, true).hashCode())
+    }
+
+    @Test
+    fun keyboardRecoversAfterPhysicalInput() {
+        val device = android.view.InputDevice.getDeviceIds().asSequence().mapNotNull { android.view.InputDevice.getDevice(it) }
+            .firstOrNull { !it.isVirtual && it.keyboardType == android.view.InputDevice.KEYBOARD_TYPE_ALPHABETIC }
+        org.junit.Assume.assumeNotNull(device)
+        val connection = mock(InputConnection::class.java)
+        val service = object : LIMEService() {
+            override fun getCurrentInputConnection(): InputConnection = connection
+        }
+        attachTargetContext(service)
+        val prefs = PreferenceManager.getDefaultSharedPreferences(service)
+        val key = "hide_software_keyboard_typing_with_physical"
+        val original = prefs.all[key] as Boolean?
+        runOnMainAndRethrow {
+            service.onCreate()
+            service.onInitializeInterface()
+            val host = service.onCreateInputView() as android.view.ViewGroup
+            try {
+                val editor = EditorInfo().apply { inputType = EditorInfo.TYPE_CLASS_DATETIME }
+                service.onStartInput(editor, false)
+                val keyboard = getPrivateField<LIMEKeyboardView>(service, "mInputView")
+                host.removeView(keyboard)
+                service.onStartInputView(editor, false)
+                assertSame(host, keyboard.parent)
+                fun keyDown(code: Int, flags: Int = 0) {
+                    service.onKeyDown(code, KeyEvent(1, 1, KeyEvent.ACTION_DOWN, code, 0, 0, device!!.id,
+                        0, flags, android.view.InputDevice.SOURCE_KEYBOARD))
+                }
+                prefs.edit().putBoolean(key, false).commit()
+                keyDown(KeyEvent.KEYCODE_1)
+                assertEquals(View.VISIBLE, keyboard.visibility)
+                prefs.edit().putBoolean(key, true).commit()
+                keyDown(KeyEvent.KEYCODE_F1)
+                keyDown(KeyEvent.KEYCODE_DEL)
+                keyDown(KeyEvent.KEYCODE_1, KeyEvent.FLAG_SOFT_KEYBOARD)
+                assertEquals(View.VISIBLE, keyboard.visibility)
+                getPrivateField<CandidateView>(service, "mCandidateViewInInputView").forceHide()
+                keyDown(KeyEvent.KEYCODE_1)
+                assertEquals(View.GONE, keyboard.visibility)
+                assertTrue(getPrivateField<CandidateView>(service, "mCandidateViewInInputView").mHeight > 0)
+                val restore = host.findViewById<View>(R.id.candidate_keyboard)
+                assertEquals(View.VISIBLE, restore.visibility)
+                assertEquals(View.VISIBLE, (restore.parent as View).visibility)
+                restore.performClick()
+                assertEquals(View.VISIBLE, keyboard.visibility)
+                keyDown(KeyEvent.KEYCODE_1)
+                service.onStartInputView(editor, true)
+                assertEquals(View.VISIBLE, keyboard.visibility)
+            } finally {
+                if (original == null) prefs.edit().remove(key).commit()
+                else prefs.edit().putBoolean(key, original).commit()
+                service.onDestroy()
+            }
+        }
+    }
+
+    @Test
+    fun keyboardEditorMatrix() {
+        val service = LIMEService()
+        attachTargetContext(service)
+        runOnMainAndRethrow {
+            service.onCreate()
+            service.onInitializeInterface()
+            service.onCreateInputView()
+            try {
+                val switcher = getPrivateField<LIMEKeyboardSwitcher>(service, "mKeyboardSwitcher")
+                fun codes() = getPrivateField<LIMEKeyboardView>(service, "mInputView")
+                    .keyboard!!.keys.map { it.codes.first() }
+                val number = EditorInfo.TYPE_CLASS_NUMBER
+                val date = EditorInfo.TYPE_CLASS_DATETIME
+                val text = EditorInfo.TYPE_CLASS_TEXT
+                val passwords = listOf(number or EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD,
+                    text or EditorInfo.TYPE_TEXT_VARIATION_PASSWORD,
+                    text or EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+                    text or EditorInfo.TYPE_TEXT_VARIATION_WEB_PASSWORD)
+                for (type in passwords + listOf(number, number or EditorInfo.TYPE_NUMBER_FLAG_SIGNED,
+                    number or EditorInfo.TYPE_NUMBER_FLAG_DECIMAL, EditorInfo.TYPE_CLASS_PHONE,
+                    date, date or EditorInfo.TYPE_DATETIME_VARIATION_DATE,
+                    date or EditorInfo.TYPE_DATETIME_VARIATION_TIME, text)) {
+                    val editor = EditorInfo().apply { inputType = type }
+                    service.onStartInput(editor, false)
+                    service.onStartInputView(editor, false)
+                    if (type in passwords) {
+                        assertFalse(getPrivateField<Boolean>(service, "mPredictionOn"))
+                        assertFalse(getPrivateField<Boolean>(service, "mCompletionOn"))
+                    }
+                    val numeric = (type and EditorInfo.TYPE_MASK_CLASS) in listOf(number, EditorInfo.TYPE_CLASS_PHONE)
+                    if (numeric) {
+                        assertEquals(LIMEKeyboardSwitcher.MODE_PHONE, switcher.keyboardMode)
+                        val required = "0123456789+-/()*#"
+                        val keys = codes()
+                        assertTrue(required.all { it.code in keys })
+                        if (type == EditorInfo.TYPE_CLASS_PHONE) {
+                            service.onKey(LIME.KEYCODE_EMOJI_PANEL, null)
+                            LIMEService::class.java.getDeclaredMethod("enterEmojiSearchMode").apply {
+                                isAccessible = true
+                                invoke(service)
+                            }
+                            service.onKey(LIME.KEYCODE_EMOJI_ABC, null)
+                            assertTrue(getPrivateField<Boolean>(service, "mEmojiSearchMode"))
+                            service.onKey(10, null)
+                            assertFalse(getPrivateField<Boolean>(service, "mEmojiSearchMode"))
+                            assertEquals(keys, codes())
+                        }
+                    }
+                    if (!switcher.isSymbols) switcher.toggleSymbols()
+                    for (symbol in "@~【") {
+                        val keys = codes()
+                        assertTrue(symbol.code in keys)
+                        assertTrue(32 in keys)
+                        if (symbol == '@') assertTrue("0123456789+.".all { it.code in keys })
+                        switcher.switchSymbols()
+                    }
+                    if (numeric) {
+                        switcher.toggleSymbols()
+                        assertTrue(43 in codes())
+                    }
+                }
+            } finally {
+                service.onDestroy()
+            }
+        }
+    }
+
+    @Test
     fun onStartInputRecreatesThemeWithoutExistingKeyboardView() {
-        var service: LIMEService = LIMEService()
+        val service = object : LIMEService() {
+            override fun requestHideSelf(flags: Int) {
+                fail("重建主題時不應收起鍵盤")
+            }
+        }
         attachTargetContext(service)
         runOnMainAndRethrow({ service.onCreate() })
         runOnMainAndRethrow({ service.onInitializeInterface() })

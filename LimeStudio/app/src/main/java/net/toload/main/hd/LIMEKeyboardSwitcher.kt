@@ -211,7 +211,8 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         }
 
         fun equals(other: KeyboardId): Boolean {
-            return other.mXml == this.mXml && other.mMode == this.mMode
+            return other.mXml == this.mXml && other.mMode == this.mMode &&
+                    other.mEnableShiftLock == this.mEnableShiftLock
         }
 
 
@@ -239,6 +240,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
                     mLIMEPref.showArrowKeys,  //Jeremy '12,5,21 add the show arrow keys option
                     mLIMEPref.splitKeyboard //Jeremy '12,5,27 add the split keyboard option
                 )
+                if (!keyboard.layoutParsed) return null
                 keyboard.setKeyboardSwitcher(this)
                 if (id.mEnableShiftLock) {
                     keyboard.enableShiftLock()

@@ -1126,6 +1126,9 @@ open class LIMEBaseKeyboard(
     }
 
 
+    var layoutParsed = false
+        private set
+
     private fun loadKeyboard(context: Context, parser: XmlResourceParser) {
         var inKey = false
         var inRow = false
@@ -1286,6 +1289,7 @@ open class LIMEBaseKeyboard(
                     //else {// TODO: error or extend?}
                 }
             }
+            layoutParsed = keys.isNotEmpty()
         } catch (e: Exception) {
             Log.e(TAG, "Parse error:" + e)
             Log.e(TAG_KEYBOARD, "Error in keyboard operation", e)
