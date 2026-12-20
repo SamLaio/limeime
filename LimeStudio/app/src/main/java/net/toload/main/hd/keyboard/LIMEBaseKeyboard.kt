@@ -1126,6 +1126,9 @@ open class LIMEBaseKeyboard(
     }
 
 
+    var layoutParsed = false
+        private set
+
     private fun loadKeyboard(context: Context, parser: XmlResourceParser) {
         var inKey = false
         var inRow = false
@@ -1286,6 +1289,7 @@ open class LIMEBaseKeyboard(
                     //else {// TODO: error or extend?}
                 }
             }
+            layoutParsed = keys.isNotEmpty()
         } catch (e: Exception) {
             Log.e(TAG, "Parse error:" + e)
             Log.e(TAG_KEYBOARD, "Error in keyboard operation", e)
@@ -1309,6 +1313,7 @@ open class LIMEBaseKeyboard(
     private fun matchesKeyboardMode(rowMode: Int): Boolean {
         if (rowMode == 0 || rowMode == mKeyboardMode) return true
         return when (rowMode) {
+            R.id.mode_symbols_normal -> mKeyboardMode != R.id.mode_symbols_keepass
             R.id.mode_normal -> mKeyboardMode == LIMEKeyboardSwitcher.MODE_TEXT
             R.id.mode_url -> mKeyboardMode == LIMEKeyboardSwitcher.MODE_URL
             R.id.mode_email -> mKeyboardMode == LIMEKeyboardSwitcher.MODE_EMAIL

@@ -366,6 +366,7 @@
     <string name="keepass_entry_default_title">新增密碼</string>
     <string name="keepass_entry_no_content">此項目沒有可複製的內容</string>
     <string name="keepass_entry_copied">已複製%1$s</string>
+    <string name="keepass_entry_commit_failed">無法輸入，請確認目前欄位後再試。</string>
     <string name="keepass_entry_committed">已輸入%1$s</string>
     <string name="keepass_delete_entry_title">刪除項目</string>
     <string name="keepass_delete_entry_message">是否刪除「%1$s」？</string>

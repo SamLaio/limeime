@@ -84,7 +84,6 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.os.ConfigurationCompat
-import androidx.core.view.OnApplyWindowInsetsListener
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -157,6 +156,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var mComposing: StringBuilder? = StringBuilder()
 
     private var mPredictionOn = false
+    @Volatile private var mPasswordField = false
     private var mCompletionOn = false
     private var mCapsLock = false
     private var mLastShiftTime: Long = -1
@@ -167,6 +167,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var mEnglishFlagShift = false
     private var mEmojiKeyboardShown = false
     private var mEmojiSourceWasEnglish = true
+    private var mEmojiSourceMode = LIMEKeyboardSwitcher.MODE_TEXT
+    private var mEmojiSourceSymbols = false
     var emojiKeyboardViewForTesting: View? = null
         private set
     private var mEmojiScroll: HorizontalScrollView? = null
@@ -235,8 +237,18 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var mKeepassSelectedUrl: String = ""
     private var mKeepassSelectedNotes: String = ""
     private var mKeepassSelectedImeFields: List<Pair<String, String>> = emptyList()
-    private var mKeepassDetachedKeyboardIndex = -1
-    private var mKeepassDetachedKeyboardLayoutParams: ViewGroup.LayoutParams? = null
+    private class KeepassTarget(editor: EditorInfo) {
+        private val app = editor.packageName
+        private val id = editor.fieldId
+        private val name = editor.fieldName
+        private val type = editor.inputType
+
+        fun matches(editor: EditorInfo?): Boolean = editor != null && !app.isNullOrBlank() &&
+                app == editor.packageName && id == editor.fieldId && name == editor.fieldName && type == editor.inputType
+    }
+
+    private var mKeepassTarget: KeepassTarget? = null
+    private var mKeepassSelectionReady = false
     private val mKeepassAutoLockHandler = Handler(Looper.getMainLooper())
     private val mKeepassAutoLockRunnable = Runnable {
         if (KeepassAutofillLock.isUnlocked(this)) {
@@ -325,9 +337,6 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var hasChineseSymbolCandidatesShown = false
     private var hasCandidatesShown = false
 
-    // Track last known good bottom padding for older APIs (21-25) where window insets
-    // might incorrectly include keyboard height when keyboard is restored
-    private val mLastKnownBottomPadding = -1
     private var mLastUiNightMode = -1
     private var mAppliedStartupConfigVersion = -1L
     private var mStartupConfigSnapshotReady = false
@@ -499,9 +508,15 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             clearAppliedNavigationBarThemeState()
         }
 
-        initialViewAndSwitcher(true)
-        mKeyboardSwitcher!!.resetKeyboards(true)
+        val oldContainer = mCandidateInInputView
+        mKeyboardSwitcher?.resetKeyboards(true)
         super.onConfigurationChanged(conf)
+        // 系統未重建輸入畫面時，才補上新容器及目前欄位的鍵盤。
+        if (isInputViewShown && oldContainer === mCandidateInInputView) {
+            initialViewAndSwitcher(true)
+            setInputView(mCandidateInInputView)
+            currentInputEditorInfo?.let { onStartInputView(it, true) }
+        }
     }
 
     /**
@@ -515,7 +530,6 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
         DiagnosticLog.record(this, TAG, "onCreateInputView() start")
 
-        if (mInputView != null) mInputView = null
 
         initialViewAndSwitcher(true) //Jeremy '12,4,29.  will do buildactivekeyboardlist in init startInput
         DiagnosticLog.record(this, TAG, "onCreateInputView() initialViewAndSwitcher complete")
@@ -526,34 +540,6 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         inputView = mCandidateInInputView
         DiagnosticLog.record(this, TAG, "onCreateInputView() inputView=${inputView?.javaClass?.simpleName ?: "null"}")
 
-        // For API 35+, apply window insets to prevent overlap with system gesture navigation bar
-        // Apply padding to the entire container to ensure both candidate view and keyboard view
-        // have proper spacing from the navigation bar
-        if (inputView != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            ViewCompat.setOnApplyWindowInsetsListener(
-                mCandidateInInputView!!,
-                OnApplyWindowInsetsListener { v: View?, insets: WindowInsetsCompat? ->
-                    val systemBarsType = WindowInsetsCompat.Type.systemBars()
-                    val bottomInset = insets!!.getInsets(systemBarsType).bottom
-                    v!!.setPadding(
-                        v.getPaddingLeft(), 0,
-                        v.getPaddingRight(), bottomInset
-                    )
-
-                    if (DEBUG) {
-                        Log.i(
-                            TAG,
-                            ("Applied window insets to InputView container - bottom: " + bottomInset
-                                    + ", API: " + Build.VERSION.SDK_INT
-                                    + ", keyboard visible: " + (mInputView != null && mInputView!!.getVisibility() == View.VISIBLE)
-                                    + ", saved: " + mLastKnownBottomPadding)
-                        )
-                    }
-                    insets
-                })
-        }
-
-        // Touch listeners will be set up in onStartInputView() after views are fully initialized
 
         // Issue #46: Tint nav bar to match active keyboard theme
         applyNavigationBarTheme()
@@ -613,6 +599,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         if (!mIsVoiceInputActive) {
             unregisterVoiceInputReceiver()
         }
+        if (mKeepassPanel != null) restoreNormalKeyboardView()
         super.onFinishInput()
 
         // mFixedCandidateViewOn is always true, so this branch is never executed
@@ -735,14 +722,15 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         if (DEBUG) Log.i(TAG, "onStartInput()")
         super.onStartInput(attribute, restarting)
-        if (!restarting) {
+        if (!restarting || !preservePhysicalComposingOnNextInputView) {
             preservePhysicalComposingOnNextInputView = false
             hasPhysicalKeyPressed = false
         }
+        if (mKeepassPanel != null) restoreNormalKeyboardView()
+        if (mKeepassTarget?.matches(attribute) == false && attribute.packageName != packageName) {
+            clearKeepassSelection()
+        }
         initOnStartInput(attribute)
-
-        // Don't restore keyboard view here - only restore when user explicitly touches
-        // the soft keyboard area (candidate view or InputView container)
     }
 
     override fun onStartInputView(attribute: EditorInfo, restarting: Boolean) {
@@ -765,7 +753,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         initOnStartInput(attribute)
 
         // Restore composing text if it was set by a physical key press before InputView was shown
-        if (savedComposing != null && savedHasPhysicalKeyPressed) {
+        if (!mPasswordField && savedComposing != null && savedHasPhysicalKeyPressed) {
             // Restore hasPhysicalKeyPressed state and composing text
             hasPhysicalKeyPressed = true
             mComposing!!.setLength(0)
@@ -778,23 +766,15 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             updateCandidates()
             // Ensure candidate view is shown
             hasCandidatesShown = true
-            // Hide keyboard view when physical key was pressed
-            if (mInputView != null) {
-                mInputView!!.setVisibility(View.GONE)
-            }
+            updatePhysicalKeyboardVisibility()
             preservePhysicalComposingOnNextInputView = false
         } else {
             // No composing text to preserve, reset hasPhysicalKeyPressed and show keyboard view
             hasPhysicalKeyPressed = false
             preservePhysicalComposingOnNextInputView = false
-            if (mInputView != null) {
-                mInputView!!.setVisibility(View.VISIBLE)
-            }
+            restoreNormalKeyboardView()
         }
-
-        // Don't restore keyboard view here - only restore when user explicitly touches
-        // the soft keyboard area (candidate view or InputView container)
-        // This prevents restoring when InputView is shown but user is still using physical keyboard
+        syncKeepassPanel(attribute)
 
         // Commit any voice text: check static field first (primary), then instance field (backup)
         var voiceText = consumePendingVoiceText()
@@ -837,8 +817,6 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         //Jeremy '15,7,15 recreate inputView if keyboard theme changed
         // mFixedCandidateViewOn is always true, so mFixedCandidateViewOn != fixedCandidateMode is always false
         if (mKeyboardThemeIndex != mLIMEPref!!.getKeyboardTheme()) {
-            requestHideSelf(0)
-            mInputView?.closing()
             initialViewAndSwitcher(true)
 
             // mFixedCandidateViewOn is always true
@@ -846,19 +824,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             if (mCandidateInInputView != null) setInputView(mCandidateInInputView)
         }
 
-        // Don't reset hasPhysicalKeyPressed if it was just set by a physical key press
-        // This prevents losing the first key when InputView is shown after physical key press
-        if (!hasPhysicalKeyPressed) {
-            // Show keyboard view when hasPhysicalKeyPressed is false
-            if (mInputView != null) {
-                mInputView!!.setVisibility(View.VISIBLE)
-            }
-        } else {
-            // Hide keyboard view when hasPhysicalKeyPressed is true
-            if (mInputView != null) {
-                mInputView!!.setVisibility(View.GONE)
-            }
-        }
+        if (!hasPhysicalKeyPressed) mInputView?.visibility = View.VISIBLE
         // Don't reset hasCandidatesShown if a physical key was just pressed and composing text exists
         // This prevents losing the first key when InputView is shown after physical key press
         if (!hasPhysicalKeyPressed || (mComposing == null || mComposing!!.length == 0)) {
@@ -881,6 +847,14 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         if (mKeyboardSwitcher != null) {
             mKeyboardSwitcher!!.setActivatedIMList(activatedIMList, activatedIMShortNameList)
         }
+        val variation = attribute.inputType and EditorInfo.TYPE_MASK_VARIATION
+        mPasswordField = when (attribute.inputType and EditorInfo.TYPE_MASK_CLASS) {
+            EditorInfo.TYPE_CLASS_NUMBER -> variation == EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD
+            EditorInfo.TYPE_CLASS_TEXT -> variation == EditorInfo.TYPE_TEXT_VARIATION_PASSWORD ||
+                    variation == EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                    variation == EditorInfo.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            else -> false
+        }
         mPredictionOn = true
         mCompletionOn = false
         mCompletions = null
@@ -893,7 +867,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
 
         when (attribute.inputType and EditorInfo.TYPE_MASK_CLASS) {
-            EditorInfo.TYPE_CLASS_NUMBER -> {
+            EditorInfo.TYPE_CLASS_NUMBER, EditorInfo.TYPE_CLASS_PHONE -> {
                 mEnglishOnly = true
                 mKeyboardSwitcher!!.setKeyboardMode(
                     activeIM,
@@ -914,18 +888,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                 )
             }
 
-            EditorInfo.TYPE_CLASS_PHONE -> {
-                mEnglishOnly = true
-                mKeyboardSwitcher!!.setKeyboardMode(
-                    activeIM,
-                    LIMEKeyboardSwitcher.MODE_PHONE, mImeOptions, false, false, false
-                )
-            }
-
             EditorInfo.TYPE_CLASS_TEXT -> {
                 // Make sure that passwords are not displayed in candidate view
-                val variation = (attribute.inputType
-                        and EditorInfo.TYPE_MASK_VARIATION)
                 /*
                 if (variation == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
                         || variation == EditorInfo.TYPE_TEXT_VARIATION_PERSON_NAME) {
@@ -977,13 +941,12 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                         false
                     )
                 }
-                if (mPersistentLanguageMode) mEnglishOnly =
+                if (!mPasswordField && mPersistentLanguageMode) mEnglishOnly =
                     mLIMEPref!!.getLanguageMode() //Jeremy '12,4,30 restore lanaguage mode from preference.
 
 
-                if (mPersistentLanguageMode && mEnglishOnly) {
-                    mPredictionOn = true
-                    //mEnglishOnly = true;
+                if (mPasswordField || (mPersistentLanguageMode && mEnglishOnly)) {
+                    mPredictionOn = !mPasswordField
                     //onIM = false; //Jeremy '12,4,29 use mEnglishOnly instead of onIM
                     mKeyboardSwitcher!!.setKeyboardMode(
                         activeIM, LIMEKeyboardSwitcher.MODE_TEXT,
@@ -1011,7 +974,10 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             }
         }
 
-
+        if (mPasswordField) {
+            mPredictionOn = false
+            mCompletionOn = false
+        }
         if (!(mEnglishOnly && !mPredictionOn)) {
             clearComposing(false) //Jeremy '12,5,24 clear the suggesions and also restore the height of fixed candaiteview if it's hide before
             //clearSuggestions();  // do this in clearcomposing already.
@@ -1192,29 +1158,6 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
      * option.
      */
     private fun translateKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        hasPhysicalKeyPressed = true
-        // Hide keyboard view when physical key is pressed
-        if (mInputView != null) {
-            mInputView!!.setVisibility(View.GONE)
-        }
-
-        // Request layout update for candidate view container to show buttons
-        if (mCandidateInInputView != null) {
-            mCandidateInInputView!!.post(Runnable { mCandidateInInputView!!.requestLayout() })
-        }
-
-        // Show InputView when physical key is pressed to display embedded candidate view
-        // Store flag to show InputView after key is processed to avoid losing the first key
-        val needToShowInputView = !isInputViewShown()
-        preservePhysicalComposingOnNextInputView = needToShowInputView
-
-
-        //Jeremy '25/12/14 Always use fix candidateView even for physical keyboard. (API 34+ cannot shown candidateView well)
-        // If user use the physical keyboard then not fixed the candidate view also use the transparent background
-//        if(mCandidateView!=null) {
-//            mFixedCandidateViewOn = false;
-//            mCandidateView.setTransparentCandidateView(false);
-//        }
         if (DEBUG) Log.i(
             TAG, ("translateKeyDown() LIMEMetaKeyKeyListener.getMetaState(mMetaState) = "
                     + Integer.toHexString(LIMEMetaKeyKeyListener.getMetaState(mMetaState))
@@ -1269,7 +1212,14 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             c = c and KeyCharacterMap.COMBINING_ACCENT_MASK
         }
 
-        // Process the key first to ensure it's added to composing
+        hasPhysicalKeyPressed = event.deviceId >= 0 && event.device?.isVirtual == false &&
+                event.isFromSource(android.view.InputDevice.SOURCE_KEYBOARD) &&
+                event.flags and KeyEvent.FLAG_SOFT_KEYBOARD == 0 &&
+                !event.isSystem && event.isPrintingKey && event.unicodeChar != 0
+        val needToShowInputView = hasPhysicalKeyPressed && !isInputViewShown()
+        preservePhysicalComposingOnNextInputView = needToShowInputView
+        if (hasPhysicalKeyPressed) updatePhysicalKeyboardVisibility()
+        else if (isKeyboardViewHidden && !mEmojiKeyboardShown) restoreNormalKeyboardView()
         onKey(c, null)
 
         // Show InputView after key is processed to avoid losing the first key
@@ -1286,14 +1236,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                         inputConn.setComposingText(mComposing, 1)
                     }
                 }
-                // Show InputView directly by setting visibility
-                // The system will show the IME when InputView becomes visible
-                if (mInputView != null && mInputView!!.getVisibility() != View.VISIBLE) {
-                    mInputView!!.setVisibility(View.VISIBLE)
-                    if (mCandidateInInputView != null) {
-                        mCandidateInInputView!!.setVisibility(View.VISIBLE)
-                    }
-                }
+                mCandidateInInputView?.visibility = View.VISIBLE
             })
         }
 
@@ -1415,11 +1358,6 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                 // Special handling of the delete key: if we currently are
                 // composing text for the user, we want to modify that instead
                 // of let the application to the delete itself.
-                hasPhysicalKeyPressed = true
-                // Hide keyboard view when physical key is pressed
-                if (mInputView != null) {
-                    mInputView!!.setVisibility(View.GONE)
-                }
                 onKey(LIMEBaseKeyboard.KEYCODE_DELETE, null)
                 return true
             }
@@ -2269,6 +2207,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
     private fun showEmojiKeyboard() {
         mEmojiSourceWasEnglish = mEnglishOnly
+        mEmojiSourceMode = mKeyboardSwitcher?.keyboardMode ?: LIMEKeyboardSwitcher.MODE_TEXT
+        mEmojiSourceSymbols = mKeyboardSwitcher?.isSymbols == true
         mEmojiKeyboardShown = true
         mEmojiCategoryIndex = 0
         mEmojiSearchFocused = false
@@ -2465,13 +2405,13 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     }
 
     private fun restoreEmojiSourceKeyboard() {
-        if (mEmojiSourceWasEnglish) {
-            if (!mEnglishOnly && mInputView != null) {
-                switchKeyboard(KEYCODE_SWITCH_TO_ENGLISH_MODE)
-            }
-        } else if (mEnglishOnly && mInputView != null) {
-            switchKeyboard(KEYCODE_SWITCH_TO_IM_MODE)
+        mEnglishOnly = mEmojiSourceWasEnglish
+        val mode = when (mEmojiSourceMode) {
+            LIMEKeyboardSwitcher.MODE_PHONE, LIMEKeyboardSwitcher.MODE_NUMBER_KEEPASS ->
+                getNumberFieldKeyboardMode(isKeepassImeEnabled())
+            else -> mEmojiSourceMode
         }
+        mKeyboardSwitcher?.setKeyboardMode(activeIM, mode, mImeOptions, !mEnglishOnly, mEmojiSourceSymbols, false)
     }
 
     private fun renderEmojiContent(query: String?) {
@@ -4028,9 +3968,11 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         showLimeToast(activeIMName)
     }
 
-    private fun isKeepassImeEnabled(): Boolean {
-        return PreferenceManager.getDefaultSharedPreferences(this)
-            .getBoolean(KEY_KEEPASS_ENABLED, false)
+    internal fun isKeepassImeEnabled(): Boolean {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        val source = if (prefs.contains(KEY_KEEPASS_ENABLED)) prefs
+            else getSharedPreferences("keepass_settings", Context.MODE_PRIVATE)
+        return source.getBoolean(KEY_KEEPASS_ENABLED, false)
     }
 
     private fun startKeepassImeFlow() {
@@ -4038,6 +3980,10 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             DiagnosticLog.record(this, TAG, "startKeepassImeFlow() ignored; KeePass disabled")
             return
         }
+        val editor = currentInputEditorInfo ?: return
+        if (editor.packageName.isNullOrBlank()) return
+        clearKeepassSelection()
+        mKeepassTarget = KeepassTarget(editor)
         DiagnosticLog.record(this, TAG, "startKeepassImeFlow() unlocked=${KeepassAutofillLock.isUnlocked(this)}")
         if (KeepassAutofillLock.isUnlocked(this)) {
             startKeepassSelection()
@@ -4054,8 +4000,9 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             )
-        } catch (e: ActivityNotFoundException) {
-            Log.e(TAG, "startKeepassUnlock(): unlock activity not found", e)
+        } catch (e: RuntimeException) {
+            clearKeepassSelection()
+            Log.e(TAG, "startKeepassUnlock() 無法啟動", e)
             DiagnosticLog.recordThrowable(this, "$TAG startKeepassUnlock() failed", e)
             showLimeToast(getString(R.string.keepass_keyboard_locked))
         }
@@ -4069,23 +4016,37 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             )
-        } catch (e: ActivityNotFoundException) {
-            Log.e(TAG, "startKeepassSelection(): select activity not found", e)
+        } catch (e: RuntimeException) {
+            clearKeepassSelection()
+            Log.e(TAG, "startKeepassSelection() 無法啟動", e)
             DiagnosticLog.recordThrowable(this, "$TAG startKeepassSelection() failed", e)
             showLimeToast(getString(R.string.keepass_open_database_failed, e.message.orEmpty()))
         }
     }
 
-    private fun showKeepassFieldPanel() {
-        if (!KeepassAutofillLock.isUnlocked(this)) {
-            handleKeepassLocked(KeepassAutofillLock.lockReasonAuto)
-            showLimeToast(getString(R.string.keepass_keyboard_locked))
+    private fun syncKeepassPanel(editor: EditorInfo?) {
+        val target = mKeepassTarget ?: return
+        // 選取結果可能早於原欄位恢復焦點，等待輸入法再次啟動。
+        if (editor == null || (!target.matches(editor) && editor.packageName == packageName)) return
+        if (!target.matches(editor) || !isKeepassImeEnabled()) {
+            clearKeepassSelection()
             return
         }
+        if (!mKeepassSelectionReady) return
+        if (!KeepassAutofillLock.isUnlocked(this)) {
+            handleKeepassLocked(KeepassAutofillLock.lockReasonAuto)
+            return
+        }
+        showKeepassFieldPanel()
+    }
+
+    private fun showKeepassFieldPanel() {
         val container = mCandidateInInputView ?: return
+        val keyboard = mInputView ?: return
         val context = mThemeContext ?: this
         removeKeepassFieldPanel()
-        val insertIndex = detachKeyboardForKeepassPanel(container)
+        val insertIndex = container.indexOfChild(keyboard)
+        keyboard.visibility = View.GONE
 
         val panel =
             LinearLayout(context).apply {
@@ -4116,10 +4077,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             panel,
             listOf(
                 getString(R.string.keepass_keyboard_switch_entry) to {
-                    removeKeepassFieldPanel()
-                    restoreNormalKeyboardView()
                     clearKeepassSelection()
-                    cancelKeepassAutoLock()
+                    restoreNormalKeyboardView()
                     startKeepassImeFlow()
                 },
                 getString(R.string.keepass_keyboard_next_field) to {
@@ -4134,10 +4093,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             panel,
             listOf(
                 getString(R.string.keepass_keyboard_return) to {
-                    removeKeepassFieldPanel()
-                    restoreNormalKeyboardView()
                     clearKeepassSelection()
-                    cancelKeepassAutoLock()
+                    restoreNormalKeyboardView()
                 },
                 getString(R.string.keepass_keyboard_lock) to {
                     KeepassAutofillLock.lock(this@LIMEService)
@@ -4160,18 +4117,6 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         )
         container.requestLayout()
         container.updateCandidateViewWidthConstraint()
-        scheduleKeepassAutoLock()
-    }
-
-    private fun detachKeyboardForKeepassPanel(container: ViewGroup): Int {
-        val keyboardView = mInputView ?: return container.childCount
-        keyboardView.setVisibility(View.GONE)
-        val parent = keyboardView.parent as? ViewGroup ?: return container.childCount
-        val index = parent.indexOfChild(keyboardView).takeIf { it >= 0 } ?: return container.childCount
-        mKeepassDetachedKeyboardIndex = index
-        mKeepassDetachedKeyboardLayoutParams = keyboardView.layoutParams
-        parent.removeView(keyboardView)
-        return index
     }
 
     private fun addKeepassFieldGrid(panel: LinearLayout, fields: List<Pair<String, String>>) {
@@ -4258,10 +4203,23 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             showLimeToast(getString(R.string.keepass_keyboard_locked))
             return
         }
-        val ic = currentInputConnection ?: return
-        ic.commitText(value, 1)
+        if (!mKeepassSelectionReady || !isKeepassImeEnabled() || mKeepassTarget?.matches(currentInputEditorInfo) != true) {
+            clearKeepassSelection()
+            restoreNormalKeyboardView()
+            return
+        }
+        if (commitTextAndAdvance(value)) {
+            showLimeToast(getString(R.string.keepass_entry_committed, label))
+        } else {
+            showLimeToast(getString(R.string.keepass_entry_commit_failed))
+        }
+    }
+
+    private fun commitTextAndAdvance(value: String): Boolean {
+        val ic = currentInputConnection ?: return false
+        if (!ic.commitText(value, 1) || ic !== currentInputConnection) return false
         sendTabKey()
-        showLimeToast(getString(R.string.keepass_entry_committed, label))
+        return true
     }
 
     private fun sendTabKey() {
@@ -4289,14 +4247,15 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     }
 
     private fun handleKeepassLocked(reason: String) {
-        cancelKeepassAutoLock()
         clearKeepassSelection()
-        removeKeepassFieldPanel()
         restoreNormalKeyboardView()
         DiagnosticLog.record(this, TAG, "handleKeepassLocked() reason=$reason")
     }
 
     private fun clearKeepassSelection() {
+        cancelKeepassAutoLock()
+        mKeepassTarget = null
+        mKeepassSelectionReady = false
         mKeepassSelectedTitle = ""
         mKeepassSelectedUsername = ""
         mKeepassSelectedPassword = ""
@@ -4308,26 +4267,14 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private fun restoreNormalKeyboardView() {
         val container = mCandidateInInputView
         val keyboardView = mInputView
-        if (container != null && keyboardView != null && keyboardView.parent == null) {
-            val params = mKeepassDetachedKeyboardLayoutParams
-                ?: LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-            val index = mKeepassDetachedKeyboardIndex
-                .takeIf { it >= 0 }
-                ?.coerceAtMost(container.childCount)
-                ?: container.childCount
-            container.addView(keyboardView, index, params)
+        removeKeepassFieldPanel()
+        if (container != null && keyboardView != null && keyboardView.parent !== container) {
+            (keyboardView.parent as? ViewGroup)?.removeView(keyboardView)
+            container.addView(keyboardView)
         }
-        mKeepassDetachedKeyboardIndex = -1
-        mKeepassDetachedKeyboardLayoutParams = null
         hasPhysicalKeyPressed = false
-        mInputView?.setVisibility(View.VISIBLE)
-        mInputView?.requestLayout()
-        mInputView?.invalidateAllKeys()
-        mCandidateInInputView?.requestLayout()
-        mCandidateInInputView?.updateCandidateViewWidthConstraint()
+        keyboardView?.visibility = View.VISIBLE
+        container?.requestLayout()
     }
 
     override fun onText(text: CharSequence?) {
@@ -4811,13 +4758,33 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         return list
     }
 
+    private fun updatePhysicalKeyboardVisibility() {
+        if (mEmojiKeyboardShown || mKeepassPanel != null) return
+        val hide = mLIMEPref!!.autoHideSoftKeyboard && mCandidateViewInInputView != null
+        if (hide && mCandidateViewInInputView?.mHeight == 0) {
+            showEmptyCandidateToolbar()
+        }
+        mInputView?.visibility = if (hide) View.GONE else View.VISIBLE
+        mCandidateInInputView?.requestLayout()
+    }
+
+    private fun bindInputInsets(container: View) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
+                view.setPadding(view.paddingLeft, 0, view.paddingRight,
+                    insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom)
+                insets
+            }
+        }
+    }
+
     val isKeyboardViewHidden: Boolean
         /**
          * Check if the keyboard view is currently hidden.
          * 
          * @return true if keyboard view is hidden (GONE), false otherwise
          */
-        get() = mInputView != null && mInputView!!.getVisibility() == View.GONE
+        get() = mKeepassPanel == null && mInputView?.visibility == View.GONE
 
 
     /**
@@ -4974,6 +4941,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         showNumber: Boolean,
         diplaySelkey: String?
     ) {
+        if (mPasswordField && !mEmojiSearchMode) return
         if (suggestions != null && !suggestions.isEmpty()) {
             this.inputCandidateStripVisibility = View.VISIBLE
 
@@ -5020,6 +4988,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         showNumber: Boolean,
         diplaySelkey: String?
     ) {
+        if (mPasswordField && !mEmojiSearchMode) return
         if (suggestions != null && !suggestions.isEmpty()) {
             this.inputCandidateStripVisibility = View.VISIBLE
             hasCandidatesShown = true
@@ -5378,9 +5347,12 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         // mFixedCandidateViewOn is always true - Have candidateView in InputView
         //Create inputView if it's null
         if (mCandidateInInputView == null || mForceRecreate) {
+            mInputView?.closing()
+            removeKeepassFieldPanel()
             mCandidateInInputView = LayoutInflater.from(mThemeContext).inflate(
                 R.layout.inputcandidate, null
             ) as CandidateInInputViewContainer?
+            bindInputInsets(mCandidateInInputView!!)
             mInputView = mCandidateInInputView!!.findViewById<LIMEKeyboardView?>(R.id.keyboard)
             mInputView!!.setOnKeyboardActionListener(this)
             hasDistinctMultitouch = mInputView!!.hasDistinctMultitouch()
@@ -5617,7 +5589,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         }
 
 
-        if (!mEnglishOnly) {
+        if (!mEnglishOnly && (!mPasswordField || mEmojiSearchMode)) {
             val ic = getCurrentInputConnection()
 
             if (DEBUG) Log.i(
@@ -6194,7 +6166,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             mDictationController!!.destroy()
             mDictationController = null
         }
-        cancelKeepassAutoLock()
+        clearKeepassSelection()
         unregisterKeepassImeReceiver()
         unregisterVoiceInputReceiver()
 
@@ -6926,12 +6898,20 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             override fun onReceive(context: Context?, intent: Intent) {
                 when (intent.action) {
                     LimeKeepassImeUnlockActivity.actionUnlockResult -> {
-                        if (intent.getBooleanExtra(LimeKeepassImeUnlockActivity.extraUnlocked, false)) {
+                        if (mKeepassTarget != null && isKeepassImeEnabled() &&
+                            intent.getBooleanExtra(LimeKeepassImeUnlockActivity.extraUnlocked, false) &&
+                            KeepassAutofillLock.isUnlocked(this@LIMEService)) {
                             startKeepassSelection()
+                        } else {
+                            clearKeepassSelection()
                         }
                     }
                     LimeKeepassImeSelectActivity.actionSelectResult -> {
-                        if (!intent.getBooleanExtra(LimeKeepassImeSelectActivity.extraSelected, false)) {
+                        if (mKeepassTarget == null || !isKeepassImeEnabled() ||
+                            !KeepassAutofillLock.isUnlocked(this@LIMEService) ||
+                            !intent.getBooleanExtra(LimeKeepassImeSelectActivity.extraSelected, false)) {
+                            clearKeepassSelection()
+                            restoreNormalKeyboardView()
                             return
                         }
                         mKeepassSelectedTitle =
@@ -6953,7 +6933,9 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                         mKeepassSelectedImeFields =
                             imeFieldLabels.zip(imeFieldValues)
                                 .filter { (label, value) -> label.isNotBlank() && value.isNotBlank() }
-                        showKeepassFieldPanel()
+                        mKeepassSelectionReady = true
+                        scheduleKeepassAutoLock()
+                        if (isInputViewShown) syncKeepassPanel(currentInputEditorInfo)
                     }
                     KeepassAutofillLock.actionLocked -> {
                         handleKeepassLocked(
@@ -7245,7 +7227,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
         @JvmStatic
         fun getRestrictedFieldKeyboardMode(inputType: Int): Int {
-            if ((inputType and EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_NUMBER) {
+            val type = inputType and EditorInfo.TYPE_MASK_CLASS
+            if (type == EditorInfo.TYPE_CLASS_NUMBER || type == EditorInfo.TYPE_CLASS_PHONE) {
                 return LIMEKeyboardSwitcher.MODE_PHONE
             }
             return LIMEKeyboardSwitcher.MODE_TEXT
@@ -7262,7 +7245,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
         @JvmStatic
         fun getRestrictedFieldSymbolFlag(inputType: Int): Boolean {
-            return (inputType and EditorInfo.TYPE_MASK_CLASS) != EditorInfo.TYPE_CLASS_NUMBER
+            return getRestrictedFieldKeyboardMode(inputType) != LIMEKeyboardSwitcher.MODE_PHONE
         }
 
         @JvmStatic

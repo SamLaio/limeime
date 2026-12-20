@@ -211,7 +211,8 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         }
 
         fun equals(other: KeyboardId): Boolean {
-            return other.mXml == this.mXml && other.mMode == this.mMode
+            return other.mXml == this.mXml && other.mMode == this.mMode &&
+                    other.mEnableShiftLock == this.mEnableShiftLock
         }
 
 
@@ -239,6 +240,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
                     mLIMEPref.showArrowKeys,  //Jeremy '12,5,21 add the show arrow keys option
                     mLIMEPref.splitKeyboard //Jeremy '12,5,27 add the split keyboard option
                 )
+                if (!keyboard.layoutParsed) return null
                 keyboard.setKeyboardSwitcher(this)
                 if (id.mEnableShiftLock) {
                     keyboard.enableShiftLock()
@@ -473,12 +475,12 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
 
         this.isChinese = false
         if (isSymbol) {
-            when (mCurrentSymbolsKeyboard) {
-                SYMBOLS_KEYBOARD_2 -> kid = KeyboardId(getKeyboardXMLID("symbols2"))
-                SYMBOLS_KEYBOARD_3 -> kid = KeyboardId(getKeyboardXMLID("symbols3"))
-                SYMBOLS_KEYBOARD_1 -> kid = KeyboardId(getKeyboardXMLID("symbols1"))
-                else -> kid = KeyboardId(getKeyboardXMLID("symbols1"))
+            val xml = when (mCurrentSymbolsKeyboard) {
+                SYMBOLS_KEYBOARD_2 -> R.xml.symbols2
+                SYMBOLS_KEYBOARD_3 -> R.xml.symbols3
+                else -> R.xml.symbols1
             }
+            kid = KeyboardId(xml, if (mService.isKeepassImeEnabled()) R.id.mode_symbols_keepass else 0)
         } else {
             when (mode) {
                 MODE_PHONE ->                    //Log.i("ART","KBMODE ->: phone");
