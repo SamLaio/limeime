@@ -1377,7 +1377,6 @@ open class LIMEServiceTest {
     fun test_5_9_1_4_VoiceIMEDetection() {
         var appContext: Context = InstrumentationRegistry.getInstrumentation().getTargetContext()
         var voiceID: String = net.toload.main.hd.global.LIMEUtilities.isVoiceSearchServiceExist(appContext)!!
-        assertTrue("Voice IME detection should complete", true)
         if ((voiceID != null)) {
             assertFalse("Voice IME ID should not be empty", voiceID.isEmpty())
             assertTrue("Voice IME ID should contain package name", (voiceID.contains(".") || voiceID.contains("/")))
@@ -1574,20 +1573,9 @@ open class LIMEServiceTest {
     }
     @Test
     fun test_5_2_4_2_SplitKeyboardConstants() {
-        try {
-            var keyboardClass: Class<*> = Class.forName("net.toload.main.hd.keyboard.LIMEKeyboard")
-            var fields: Array<java.lang.reflect.Field> = keyboardClass.declaredFields
-            var foundSplitConstant: Boolean = false
-            for (field in fields) {
-                if (field.name.contains("SPLIT_KEYBOARD")) {
-                    foundSplitConstant = true
-                    break
-                }
-            }
-            assertTrue("Split keyboard constants should exist", (foundSplitConstant || (fields.length > 0)))
-        } catch (e: ClassNotFoundException) {
-            assertTrue("LIMEKeyboard should be accessible", true)
-        }
+        assertEquals(0, LIMEBaseKeyboard.SPLIT_KEYBOARD_NEVER)
+        assertEquals(1, LIMEBaseKeyboard.SPLIT_KEYBOARD_ALWAYS)
+        assertEquals(2, LIMEBaseKeyboard.SPLIT_KEYBOARD_LANDSCAPD_ONLY)
     }
     @Test
     fun test_5_1_3_2_ConfigurationConstants() {
@@ -2054,17 +2042,9 @@ open class LIMEServiceTest {
         assertTrue("Index -1 should be invalid", (-1 < 0))
         assertTrue("Index 7 should be out of bounds", (7 >= testString.length))
         assertTrue("Index 100 should be out of bounds", (100 >= testString.length))
-        try {
-            var substring: String = testString.substring(0, testString.length)
-            assertEquals("Substring should match", testString, substring)
-        } catch (e: StringIndexOutOfBoundsException) {
-            fail("Substring should not throw exception for valid bounds")
-        }
-        try {
-            testString.substring(0, (testString.length + 1))
-            fail("Substring should throw exception for invalid bounds")
-        } catch (e: StringIndexOutOfBoundsException) {
-            assertTrue("Substring should throw exception for invalid bounds", true)
+        assertEquals(testString, testString.substring(0, testString.length))
+        assertThrows(StringIndexOutOfBoundsException::class.java) {
+            testString.substring(0, testString.length + 1)
         }
     }
     @Test
@@ -6889,28 +6869,135 @@ open class LIMEServiceTest {
 
         }
     }
+
+    private inner class TestIme : LIMEService() {
+        val connection = createMockInputConnection()
+        val candidateRequests = mutableListOf<Boolean>()
+        val activities = mutableListOf<Intent>()
+        val switches = mutableListOf<String>()
+
+        override fun getCurrentInputConnection(): InputConnection = connection
+        override fun startActivity(intent: Intent) { activities.add(intent) }
+        override fun switchInputMethod(id: String) { switches.add(id) }
+        override fun setCandidatesViewShown(shown: Boolean) {
+            candidateRequests.add(shown)
+            super.setCandidatesViewShown(shown)
+        }
+
+        fun call(name: String, vararg args: Any): Any? {
+            val types = args.map { it.javaClass.kotlin.javaPrimitiveType ?: it.javaClass }
+            return LIMEService::class.java.getDeclaredMethod(name, *types.toTypedArray())
+                .apply { isAccessible = true }.invoke(this, *args)
+        }
+
+        fun <T> field(name: String): T = getPrivateField(this, name)
+        fun set(name: String, value: Any?) = setPrivateField(this, name, value)
+
+        fun prepareInput() {
+            onInitializeInterface()
+            onCreateInputView()
+            onStartInput(EditorInfo().apply { inputType = EditorInfo.TYPE_CLASS_TEXT }, false)
+        }
+
+        fun awaitQuery() {
+            val query = field<Thread>("queryThread")
+            query.join(3000)
+            assertFalse("候選查詢逾時", query.isAlive)
+        }
+
+        fun configureIMs(): SearchServer {
+            val search = mock(SearchServer::class.java)
+            val configs = mutableListOf<ImConfig?>(
+                createImConfig("phonetic", "注音輸入法", "phonetic"),
+                createImConfig("dayi", "大易輸入法", "dayi"),
+                createImConfig("cj", "倉頡輸入法", "cj")
+            )
+            `when`(search.getImConfigList(null, LIME.IM_FULL_NAME)).thenReturn(configs)
+            set("SearchSrv", search)
+            activeIM = "dayi"
+            return search
+        }
+
+        fun checkVoiceRequest(): Intent {
+            val request = activities.single()
+            assertEquals(VoiceInputActivity::class.java.name, request.component!!.className)
+            assertEquals(packageName, request.component!!.packageName)
+            val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            assertEquals(flags, request.flags and flags)
+            assertTrue(field("mIsVoiceInputActive"))
+            val speech = request.getParcelableExtra<Intent>(VoiceInputActivity.EXTRA_VOICE_INTENT)!!
+            assertEquals(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH, speech.action)
+            return speech
+        }
+    }
+
+    private fun withTestIme(
+        afterIdle: TestIme.() -> Unit = {},
+        test: TestIme.() -> Unit
+    ) {
+        lateinit var ime: TestIme
+        runOnMainAndRethrow {
+            ime = TestIme()
+            attachTargetContext(ime)
+            ime.onCreate()
+        }
+        try {
+            runOnMainAndRethrow { ime.test() }
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            runOnMainAndRethrow { ime.afterIdle() }
+        } finally {
+            runOnMainAndRethrow { ime.onDestroy() }
+        }
+    }
+
+    private fun withDialogIme(test: TestIme.() -> Unit) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val host = instrumentation.startActivitySync(
+            Intent(context, net.toload.main.hd.ui.LIMESettings::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        try {
+            instrumentation.waitForIdleSync()
+            withTestIme {
+                val input = createMockInputView()
+                `when`(input.windowToken).thenReturn(requireNotNull(host.window.decorView.windowToken))
+                set("mInputView", input)
+                try {
+                    test()
+                } finally {
+                    field<android.app.AlertDialog?>("mOptionsDialog")?.dismiss()
+                }
+            }
+        } finally {
+            runOnMainAndRethrow { host.finish() }
+        }
+    }
+
+    private fun TestIme.menu(method: String): android.widget.ListView {
+        call(method)
+        val dialog = field<android.app.AlertDialog>("mOptionsDialog")
+        assertTrue(dialog.isShowing)
+        assertEquals(android.view.WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG,
+            dialog.window!!.attributes.type)
+        return dialog.listView
+    }
+
+    private fun android.widget.ListView.labels() = (0 until count).map { getItemAtPosition(it).toString() }
+
     @Test
-    fun test_5_23_5_SwitchKeyboardWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
+    fun test_5_23_5_SwitchKeyboardWithMocks() = withTestIme {
+        prepareInput()
+        for (mode in listOf(LIMEKeyboardSwitcher.KEYBOARD_MODE_NORMAL, LIMEKeyboardSwitcher.KEYBOARD_MODE_URL,
+            LIMEKeyboardSwitcher.KEYBOARD_MODE_EMAIL)) {
+            set("mHasShift", true)
+            call("switchKeyboard", mode)
+            assertFalse(field("mHasShift"))
         }
-        ensureLIMEPrefInitialized(service)
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, null, mockInputView, mockSwitcher, null)
-        try {
-            var switchKeyboardMethod: Method = LIMEService::class.java.getDeclaredMethod("switchKeyboard", Int::class.javaPrimitiveType!!)
-            switchKeyboardMethod.setAccessible(true)
-            switchKeyboardMethod.invoke(service, LIMEKeyboardSwitcher.KEYBOARD_MODE_NORMAL)
-            switchKeyboardMethod.invoke(service, LIMEKeyboardSwitcher.KEYBOARD_MODE_URL)
-            switchKeyboardMethod.invoke(service, LIMEKeyboardSwitcher.KEYBOARD_MODE_EMAIL)
-            assertTrue("switchKeyboard methods executed", true)
-        } catch (e: Exception) {
-
-        }
+        call("switchKeyboard", LIMEService.KEYCODE_SWITCH_TO_ENGLISH_MODE)
+        assertTrue(field("mEnglishOnly"))
+        call("switchKeyboard", LIMEService.KEYCODE_SWITCH_TO_IM_MODE)
+        assertFalse(field("mEnglishOnly"))
     }
     @Test
     fun test_5_23_6_InitialIMKeyboardWithMocks() {
@@ -6964,71 +7051,45 @@ open class LIMEServiceTest {
         }
     }
     @Test
-    fun test_5_23_8_HideCandidateViewWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
+    fun test_5_23_8_HideCandidateViewWithMocks() = withTestIme {
+        onInitializeInterface()
+        val embedded = field<CandidateView>("mCandidateViewInInputView")
+        val candidate = createCandidate("test", "測試")
+        set("mComposing", StringBuilder("test"))
+        setSuggestions(LinkedList(listOf(candidate)), true, "1")
+        set("selectedCandidate", candidate)
+        assertTrue(embedded.mHeight > 0)
+        assertFalse(embedded.mSuggestions!!.isEmpty())
+        call("forceHideCandidateView")
+        assertEquals(0, embedded.mHeight)
+        assertTrue(embedded.mSuggestions!!.isEmpty())
+        assertTrue(field<StringBuilder>("mComposing").isEmpty())
+        assertTrue(field<List<Mapping>>("mCandidateList").isEmpty())
+        assertNull(field<Mapping?>("selectedCandidate"))
 
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var composingField: Field = LIMEService::class.java.getDeclaredField("mComposing")
-            composingField.setAccessible(true)
-            composingField.set(service, StringBuilder("test"))
-            var forceHideCandidateViewMethod: Method = LIMEService::class.java.getDeclaredMethod("forceHideCandidateView")
-            forceHideCandidateViewMethod.setAccessible(true)
-            forceHideCandidateViewMethod.invoke(service)
-            verify(mockCandidateView, atLeastOnce()).hideCandidatePopup()
-        } catch (e: Exception) {
-
-        }
-        try {
-            var hideCandidateViewMethod: Method = LIMEService::class.java.getDeclaredMethod("hideCandidateView")
-            hideCandidateViewMethod.setAccessible(true)
-            hideCandidateViewMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
+        val mockCandidateView = createMockCandidateView()
+        set("mCandidateView", mockCandidateView)
+        dismissCandidateComposing()
+        verify(mockCandidateView, atLeastOnce()).hideCandidatePopup()
+        clearInvocations(mockCandidateView)
+        set("hasCandidatesShown", true)
+        set("hasChineseSymbolCandidatesShown", true)
+        call("hideCandidateView")
+        verify(mockCandidateView, atLeastOnce()).clear()
+        assertFalse(field("hasCandidatesShown"))
+        assertFalse(field("hasChineseSymbolCandidatesShown"))
     }
     @Test
-    fun test_5_23_9_ToggleCapsLockWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, null, mockInputView, mockSwitcher, null)
-        try {
-            var englishOnlyField: Field = LIMEService::class.java.getDeclaredField("mEnglishOnly")
-            englishOnlyField.setAccessible(true)
-            englishOnlyField.setBoolean(service, true)
-            var toggleCapsLockMethod: Method = LIMEService::class.java.getDeclaredMethod("toggleCapsLock")
-            toggleCapsLockMethod.setAccessible(true)
-            toggleCapsLockMethod.invoke(service)
-            assertTrue("toggleCapsLock executed", true)
-        } catch (e: Exception) {
-
-        }
-        try {
-            var capsLockField: Field = LIMEService::class.java.getDeclaredField("mCapsLock")
-            capsLockField.setAccessible(true)
-            capsLockField.setBoolean(service, true)
-            var lastShiftTimeField: Field = LIMEService::class.java.getDeclaredField("mLastShiftTime")
-            lastShiftTimeField.setAccessible(true)
-            lastShiftTimeField.setLong(service, (System.currentTimeMillis() - 100))
-            var checkToggleCapsLockMethod: Method = LIMEService::class.java.getDeclaredMethod("checkToggleCapsLock")
-            checkToggleCapsLockMethod.setAccessible(true)
-            checkToggleCapsLockMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
+    fun test_5_23_9_ToggleCapsLockWithMocks() = withTestIme {
+        prepareInput()
+        set("mEnglishOnly", true)
+        call("toggleCapsLock")
+        assertTrue(field("mCapsLock"))
+        call("toggleCapsLock")
+        assertFalse(field("mCapsLock"))
+        val shifted = field<LIMEKeyboardView>("mInputView").keyboard!!.isShifted
+        call("checkToggleCapsLock")
+        assertEquals(shifted, field<Boolean>("mCapsLock"))
     }
     @Test
     fun test_5_23_10_UpdateShiftKeyStateWithMocks() {
@@ -7061,69 +7122,24 @@ open class LIMEServiceTest {
         }
     }
     @Test
-    fun test_5_23_11_RestoreKeyboardViewWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        `when`(mockInputView.getVisibility()).thenReturn(View.GONE)
-        injectMockComponents(service, null, mockInputView, null, null)
-        try {
-            var restoreKeyboardViewMethod: Method = LIMEService::class.java.getDeclaredMethod("restoreKeyboardViewIfHidden", Boolean::class.javaPrimitiveType!!)
-            restoreKeyboardViewMethod.setAccessible(true)
-            restoreKeyboardViewMethod.invoke(service, true)
-            assertTrue("restoreKeyboardViewIfHidden executed", true)
-        } catch (e: Exception) {
-
-        }
-        try {
-            var restoreKeyboardViewMethod: Method = LIMEService::class.java.getDeclaredMethod("restoreKeyboardViewIfHidden", Boolean::class.javaPrimitiveType!!)
-            restoreKeyboardViewMethod.setAccessible(true)
-            restoreKeyboardViewMethod.invoke(service, false)
-        } catch (e: Exception) {
-
+    fun test_5_23_11_RestoreKeyboardViewWithMocks() = withTestIme {
+        onInitializeInterface()
+        val input = field<LIMEKeyboardView>("mInputView")
+        for (force in listOf(true, false)) {
+            set("hasPhysicalKeyPressed", true)
+            input.visibility = View.GONE
+            restoreKeyboardViewIfHidden(force)
+            assertEquals(View.VISIBLE, input.visibility)
+            assertFalse(field("hasPhysicalKeyPressed"))
         }
     }
     @Test
-    fun test_5_23_12_IsKeyboardViewHiddenWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        `when`(mockInputView.getVisibility()).thenReturn(View.VISIBLE)
-        injectMockComponents(service, null, mockInputView, null, null)
-        try {
-            var isKeyboardViewHiddenMethod: Method = LIMEService::class.java.getDeclaredMethod("isKeyboardViewHidden")
-            isKeyboardViewHiddenMethod.setAccessible(true)
-            var result: Boolean = (isKeyboardViewHiddenMethod.invoke(service) as Boolean)
-            assertFalse("Keyboard should not be hidden when VISIBLE", result)
-        } catch (e: Exception) {
-
-        }
-        `when`(mockInputView.getVisibility()).thenReturn(View.GONE)
-        try {
-            var isKeyboardViewHiddenMethod: Method = LIMEService::class.java.getDeclaredMethod("isKeyboardViewHidden")
-            isKeyboardViewHiddenMethod.setAccessible(true)
-            var result: Boolean = (isKeyboardViewHiddenMethod.invoke(service) as Boolean)
-            assertTrue("Keyboard should be hidden when GONE", result)
-        } catch (e: Exception) {
-
-        }
-        `when`(mockInputView.getVisibility()).thenReturn(View.INVISIBLE)
-        try {
-            var isKeyboardViewHiddenMethod: Method = LIMEService::class.java.getDeclaredMethod("isKeyboardViewHidden")
-            isKeyboardViewHiddenMethod.setAccessible(true)
-            isKeyboardViewHiddenMethod.invoke(service)
-        } catch (e: Exception) {
-
+    fun test_5_23_12_IsKeyboardViewHiddenWithMocks() = withTestIme {
+        onInitializeInterface()
+        val input = field<LIMEKeyboardView>("mInputView")
+        for (state in listOf(View.VISIBLE, View.GONE, View.INVISIBLE)) {
+            input.visibility = state
+            assertEquals(state == View.GONE, isKeyboardViewHidden)
         }
     }
     @Test
@@ -7159,118 +7175,42 @@ open class LIMEServiceTest {
         }
     }
     @Test
-    fun test_5_23_14_HandleCharacterWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            var activeIMField: Field = LIMEService::class.java.getDeclaredField("activeIM")
-            activeIMField.setAccessible(true)
-            activeIMField.set(service, "phonetic")
-            var englishOnlyField: Field = LIMEService::class.java.getDeclaredField("mEnglishOnly")
-            englishOnlyField.setAccessible(true)
-            englishOnlyField.setBoolean(service, false)
-            var handleCharacterMethod: Method = LIMEService::class.java.getDeclaredMethod("handleCharacter", Int::class.javaPrimitiveType!!)
-            handleCharacterMethod.setAccessible(true)
-            handleCharacterMethod.invoke(service, ('a' as Int))
-        } catch (e: Exception) {
-
-        }
-        try {
-            var englishOnlyField: Field = LIMEService::class.java.getDeclaredField("mEnglishOnly")
-            englishOnlyField.setAccessible(true)
-            englishOnlyField.setBoolean(service, true)
-            var mPredictionOnField: Field = LIMEService::class.java.getDeclaredField("mPredictionOn")
-            mPredictionOnField.setAccessible(true)
-            mPredictionOnField.setBoolean(service, true)
-            var handleCharacterMethod: Method = LIMEService::class.java.getDeclaredMethod("handleCharacter", Int::class.javaPrimitiveType!!)
-            handleCharacterMethod.setAccessible(true)
-            handleCharacterMethod.invoke(service, ('b' as Int))
-        } catch (e: Exception) {
-
-        }
-        try {
-            var capsLockField: Field = LIMEService::class.java.getDeclaredField("mCapsLock")
-            capsLockField.setAccessible(true)
-            capsLockField.setBoolean(service, true)
-            var handleCharacterMethod: Method = LIMEService::class.java.getDeclaredMethod("handleCharacter", Int::class.javaPrimitiveType!!)
-            handleCharacterMethod.setAccessible(true)
-            handleCharacterMethod.invoke(service, ('c' as Int))
-        } catch (e: Exception) {
-
-        }
+    fun test_5_23_14_HandleCharacterWithMocks() = withTestIme {
+        prepareInput()
+        activeIM = "phonetic"
+        set("mEnglishOnly", false)
+        set("mPredictionOn", true)
+        call("handleCharacter", 'a'.code)
+        awaitQuery()
+        assertEquals("a", field<StringBuilder>("mComposing").toString())
+        verify(connection).setComposingText(field<StringBuilder>("mComposing"), 1)
+        set("mEnglishOnly", true)
+        call("handleCharacter", 'b'.code)
+        verify(connection).commitText("b", 1)
+        set("mCapsLock", true)
+        call("handleCharacter", 'c'.code)
+        verify(connection).commitText("c", 1)
     }
     @Test
-    fun test_5_23_15_HandleSelkeyWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
+    fun test_5_23_15_HandleSelkeyWithMocks() = withTestIme {
+        prepareInput()
+        set("mEnglishOnly", false)
+        val candidates = LinkedList<Mapping?>((0..9).map { createCandidate("a", "字$it") })
+        setSuggestions(candidates, true, "1234567890")
+        for (key in listOf('1', '5', '0')) {
+            assertEquals(false, call("handleSelkey", key.code))
         }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var hasCandidatesShownField: Field = LIMEService::class.java.getDeclaredField("hasCandidatesShown")
-            hasCandidatesShownField.setAccessible(true)
-            hasCandidatesShownField.setBoolean(service, true)
-            var candidateListField: Field = LIMEService::class.java.getDeclaredField("mCandidateList")
-            candidateListField.setAccessible(true)
-            var candidateList: LinkedList<Mapping?> = LinkedList()
-            run {
-                var i: Int = 0
-                while ((i < 10)) {
-                    var m: Mapping = Mapping()
-                    m.setCode("a")
-                    m.setWord(("字" + i))
-                    candidateList.add(m)
-                    i++
-                }
-            }
-            candidateListField.set(service, candidateList)
-            var handleSelkeyMethod: Method = LIMEService::class.java.getDeclaredMethod("handleSelkey", Int::class.javaPrimitiveType!!)
-            handleSelkeyMethod.setAccessible(true)
-            handleSelkeyMethod.invoke(service, ('1' as Int))
-            handleSelkeyMethod.invoke(service, ('5' as Int))
-            handleSelkeyMethod.invoke(service, ('0' as Int))
-        } catch (e: Exception) {
-
-        }
+        verify(connection, never()).commitText(any(), anyInt())
+        assertEquals(true, call("handleSelkey", '!'.code))
+        verify(connection).commitText("字0", 1)
     }
     @Test
-    fun test_5_23_16_PickCandidateManuallyWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var candidateListField: Field = LIMEService::class.java.getDeclaredField("mCandidateList")
-            candidateListField.setAccessible(true)
-            var candidateList: LinkedList<Mapping?> = LinkedList()
-            var m: Mapping = Mapping()
-            m.setCode("test")
-            m.setWord("測試")
-            candidateList.add(m)
-            candidateListField.set(service, candidateList)
-            service.pickCandidateManually(0)
-            assertTrue("pickCandidateManually executed", true)
-        } catch (e: Exception) {
-
-        }
+    fun test_5_23_16_PickCandidateManuallyWithMocks() = withTestIme {
+        prepareInput()
+        set("mEnglishOnly", false)
+        setSuggestions(LinkedList(listOf(createCandidate("test", "測試"))), true, "1")
+        pickCandidateManually(0)
+        verify(connection).commitText("測試", 1)
     }
     @Test
     fun test_5_23_17_SwitchChiEngWithMocks() {
@@ -7310,214 +7250,109 @@ open class LIMEServiceTest {
         }
     }
     @Test
-    fun test_5_23_19_UpdateCandidatesWithMocks() {
-        var service: LIMEService = LIMEService()
+    fun test_5_23_19_UpdateCandidatesWithMocks() = withTestIme {
+        val search = field<SearchServer>("SearchSrv")
+        search.setTableName("cj", true, true)
+        val candidate = createMockCandidateView()
+        set("mCandidateView", candidate)
+        set("mComposing", StringBuilder("test"))
+        set("mPredicting", true)
+        val expected = search.getMappingByCode("test", true, false).map { it?.getWord() }
+        assertTrue(expected.isNotEmpty())
+        // 只比對碼表結果，避免自動插入的表情符號影響順序。
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        val position = prefs.getString("enable_emoji_position", null)
         try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var composingField: Field = LIMEService::class.java.getDeclaredField("mComposing")
-            composingField.setAccessible(true)
-            composingField.set(service, StringBuilder("test"))
-            var predictingField: Field = LIMEService::class.java.getDeclaredField("mPredicting")
-            predictingField.setAccessible(true)
-            predictingField.setBoolean(service, true)
-            var updateCandidatesMethod: Method = LIMEService::class.java.getDeclaredMethod("updateCandidates", Boolean::class.javaPrimitiveType!!)
-            updateCandidatesMethod.setAccessible(true)
-            updateCandidatesMethod.invoke(service, false)
-        } catch (e: Exception) {
-
+            prefs.edit().putString("enable_emoji_position", "0").apply()
+            updateCandidates(false)
+            awaitQuery()
+            assertEquals(expected, field<List<Mapping?>>("mCandidateList").map { it?.getWord() })
+            verify(candidate).setSuggestions(any(), eq(false), anyString())
+        } finally {
+            prefs.edit().putString("enable_emoji_position", position).apply()
         }
     }
     @Test
-    fun test_5_23_20_UpdateRelatedPhraseWithMocks() {
-        var service: LIMEService = LIMEService()
+    fun test_5_23_20_UpdateRelatedPhraseWithMocks() = withTestIme {
+        val search = mock(SearchServer::class.java)
+        val related = createPlainCandidate("test", "相關")
+        `when`(search.getRelatedByWord("測試", true)).thenReturn(mutableListOf(related))
+        set("SearchSrv", search)
+        val candidate = createMockCandidateView()
+        set("mCandidateView", candidate)
+        set("committedCandidate", createCandidate("test", "測試"))
+        hasMappingList = true
+        call("updateRelatedPhrase", true)
+        awaitQuery()
+        verify(search).getRelatedByWord("測試", true)
+        assertEquals(listOf(related), field<List<Mapping?>>("mCandidateList"))
+        verify(candidate).setSuggestions(any(), eq(false), eq("1234567890") ?: "1234567890")
+    }
+    @Test
+    fun test_5_23_21_ShowIMPickerWithMocks() = withDialogIme {
+        configureIMs()
+        val list = menu("showIMPicker")
+        assertEquals(listOf("注音輸入法", "大易輸入法", "倉頡輸入法"), list.labels())
+        assertEquals(android.widget.ListView.CHOICE_MODE_SINGLE, list.choiceMode)
+        assertEquals(1, list.checkedItemPosition)
+        assertEquals("dayi", activeIM)
+    }
+    @Test
+    fun test_5_23_22_ShowHanConvertPickerWithMocks() = withDialogIme {
+        val pref = field<LIMEPreferenceManager>("mLIMEPref")
+        val original = pref.getHanCovertOption()
         try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var committedCandidateField: Field = LIMEService::class.java.getDeclaredField("committedCandidate")
-            committedCandidateField.setAccessible(true)
-            var mapping: Mapping = Mapping()
-            mapping.setCode("test")
-            mapping.setWord("測試")
-            committedCandidateField.set(service, mapping)
-            var updateRelatedPhraseMethod: Method = LIMEService::class.java.getDeclaredMethod("updateRelatedPhrase", Boolean::class.javaPrimitiveType!!)
-            updateRelatedPhraseMethod.setAccessible(true)
-            updateRelatedPhraseMethod.invoke(service, true)
-        } catch (e: Exception) {
-
+            val list = menu("showHanConvertPicker")
+            assertEquals(resources.getStringArray(R.array.han_convert_options).toList(), list.labels())
+            assertEquals(original, list.checkedItemPosition)
+            val next = (original + 1) % list.count
+            assertTrue(list.performItemClick(null, next, list.getItemIdAtPosition(next)))
+            assertEquals(next, pref.getHanCovertOption())
+            assertFalse(field<android.app.AlertDialog>("mOptionsDialog").isShowing)
+        } finally {
+            pref.setHanCovertOption(original)
         }
     }
     @Test
-    fun test_5_23_21_ShowIMPickerWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
+    fun test_5_23_23_SwitchToNextActivatedIMWithMocks() = withTestIme {
+        val search = configureIMs()
+        injectMockComponents(this, createMockCandidateView(), createMockInputView(), createMockKeyboardSwitcher(), null)
+        fun switch(forward: Boolean, expected: String) {
+            clearInvocations(search)
+            call("switchToNextActivatedIM", forward)
+            assertEquals(expected, activeIM)
+            assertEquals(expected, field<LIMEPreferenceManager>("mLIMEPref").getActiveIM())
+            verify(search).setTableName(eq(expected) ?: expected, anyBoolean(), anyBoolean())
         }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            var activatedIMListField: Field = LIMEService::class.java.getDeclaredField("activatedIMList")
-            activatedIMListField.setAccessible(true)
-            var imList: ArrayList<Any?> = ArrayList()
-            imList.add("phonetic")
-            imList.add("dayi")
-            activatedIMListField.set(service, imList)
-            var activatedIMFullNameListField: Field = LIMEService::class.java.getDeclaredField("activatedIMFullNameList")
-            activatedIMFullNameListField.setAccessible(true)
-            var fullNameList: ArrayList<Any?> = ArrayList()
-            fullNameList.add("Phonetic")
-            fullNameList.add("Dayi")
-            activatedIMFullNameListField.set(service, fullNameList)
-            var showIMPickerMethod: Method = LIMEService::class.java.getDeclaredMethod("showIMPicker")
-            showIMPickerMethod.setAccessible(true)
-            showIMPickerMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("showIMPicker code paths executed", true)
+        activeIM = "phonetic"
+        switch(true, "dayi")
+        switch(false, "phonetic")
+        activeIM = "cj"
+        switch(true, "phonetic")
     }
     @Test
-    fun test_5_23_22_ShowHanConvertPickerWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        injectMockComponents(service, mockCandidateView, mockInputView, null, null)
-        try {
-            var showHanConvertPickerMethod: Method = LIMEService::class.java.getDeclaredMethod("showHanConvertPicker")
-            showHanConvertPickerMethod.setAccessible(true)
-            showHanConvertPickerMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("showHanConvertPicker code paths executed", true)
+    fun test_5_23_24_BuildActivatedIMListWithMocks() = withTestIme {
+        val search = configureIMs()
+        call("buildActivatedIMList")
+        verify(search).getImConfigList(null, LIME.IM_FULL_NAME)
+        assertEquals(listOf("phonetic", "dayi", "cj"), field<List<String>>("activatedIMList"))
+        assertEquals(listOf("注音輸入法", "大易輸入法", "倉頡輸入法"), field<List<String>>("activatedIMFullNameList"))
+        assertEquals(listOf("注音", "大易", "倉頡"), field<List<String>>("activatedIMShortNameList"))
+        assertEquals("6;5;1", field<String>("mIMActivatedState"))
     }
     @Test
-    fun test_5_23_23_SwitchToNextActivatedIMWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            var activatedIMListField: Field = LIMEService::class.java.getDeclaredField("activatedIMList")
-            activatedIMListField.setAccessible(true)
-            var imList: ArrayList<Any?> = ArrayList()
-            imList.add("phonetic")
-            imList.add("dayi")
-            imList.add("cj")
-            activatedIMListField.set(service, imList)
-            var activatedIMFullNameListField: Field = LIMEService::class.java.getDeclaredField("activatedIMFullNameList")
-            activatedIMFullNameListField.setAccessible(true)
-            var fullNameList: ArrayList<Any?> = ArrayList()
-            fullNameList.add("Phonetic")
-            fullNameList.add("Dayi")
-            fullNameList.add("Cangjie")
-            activatedIMFullNameListField.set(service, fullNameList)
-            var activeIMField: Field = LIMEService::class.java.getDeclaredField("activeIM")
-            activeIMField.setAccessible(true)
-            activeIMField.set(service, "phonetic")
-            var switchMethod: Method = LIMEService::class.java.getDeclaredMethod("switchToNextActivatedIM", Boolean::class.javaPrimitiveType!!)
-            switchMethod.setAccessible(true)
-            switchMethod.invoke(service, true)
-            switchMethod.invoke(service, false)
-            activeIMField.set(service, "cj")
-            switchMethod.invoke(service, true)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("switchToNextActivatedIM code paths executed", true)
+    fun test_5_23_25_StartVoiceInputWithMocks() = withTestIme {
+        assertFalse(field("mIsVoiceInputActive"))
+        startVoiceInput()
+        val speech = checkVoiceRequest()
+        assertFalse(speech.getStringExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE).isNullOrBlank())
+        assertTrue(switches.isEmpty())
     }
     @Test
-    fun test_5_23_24_BuildActivatedIMListWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var buildMethod: Method = LIMEService::class.java.getDeclaredMethod("buildActivatedIMList")
-            buildMethod.setAccessible(true)
-            buildMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("buildActivatedIMList code paths executed", true)
-    }
-    @Test
-    fun test_5_23_25_StartVoiceInputWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        injectMockComponents(service, mockCandidateView, mockInputView, null, null)
-        try {
-            var startVoiceMethod: Method = LIMEService::class.java.getDeclaredMethod("startVoiceInput")
-            startVoiceMethod.setAccessible(true)
-            startVoiceMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("startVoiceInput code paths executed", true)
-    }
-    @Test
-    fun test_5_23_26_LaunchRecognizerIntentWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        injectMockComponents(service, mockCandidateView, mockInputView, null, null)
-        try {
-            var voiceIntent: android.content.Intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            var launchMethod: Method = LIMEService::class.java.getDeclaredMethod("launchRecognizerIntent", Intent::class.java)
-            launchMethod.setAccessible(true)
-            launchMethod.invoke(service, voiceIntent)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("launchRecognizerIntent code paths executed", true)
+    fun test_5_23_26_LaunchRecognizerIntentWithMocks() = withTestIme {
+        val voice = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        call("launchRecognizerIntent", voice)
+        assertSame(voice, checkVoiceRequest())
     }
     @Test
     fun test_5_23_27_VibrateWithMocks() {
@@ -7541,133 +7376,68 @@ open class LIMEServiceTest {
         assertTrue("vibrate code paths executed", true)
     }
     @Test
-    fun test_5_23_28_CheckToggleCapsLockWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, null, mockInputView, mockSwitcher, null)
-        try {
-            var capsLockField: Field = LIMEService::class.java.getDeclaredField("mCapsLock")
-            capsLockField.setAccessible(true)
-            capsLockField.setBoolean(service, false)
-            var checkMethod: Method = LIMEService::class.java.getDeclaredMethod("checkToggleCapsLock")
-            checkMethod.setAccessible(true)
-            checkMethod.invoke(service)
-            capsLockField.setBoolean(service, true)
-            checkMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("checkToggleCapsLock code paths executed", true)
+    fun test_5_23_28_CheckToggleCapsLockWithMocks() = withTestIme {
+        val input = createMockInputView()
+        set("mInputView", input)
+        set("mKeyboardSwitcher", createMockKeyboardSwitcher())
+        call("checkToggleCapsLock")
+        assertFalse(field("mCapsLock"))
+        `when`(input.keyboard!!.isShifted).thenReturn(true)
+        call("checkToggleCapsLock")
+        assertTrue(field("mCapsLock"))
+        call("checkToggleCapsLock")
+        assertFalse(field("mCapsLock"))
     }
     @Test
-    fun test_5_23_29_InitCandidateViewWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var candidateViewField: Field = LIMEService::class.java.getDeclaredField("mCandidateView")
-            candidateViewField.setAccessible(true)
-            var cv: Any? = candidateViewField.get(service)
-            assertNotNull("mCandidateView should be injected", cv)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("initCandidateView mock setup executed", true)
+    fun test_5_23_29_InitCandidateViewWithMocks() = withTestIme(afterIdle = { assertEquals(listOf(true, false), candidateRequests) }) {
+        set("mCandidateView", createMockCandidateView())
+        assertNotNull(field<CandidateView>("mCandidateView"))
+        call("initCandidateView")
     }
     @Test
-    fun test_5_23_30_ShowCandidateViewWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var hasCandidatesShownField: Field = LIMEService::class.java.getDeclaredField("hasCandidatesShown")
-            hasCandidatesShownField.setAccessible(true)
-            hasCandidatesShownField.setBoolean(service, true)
-            assertTrue("hasCandidatesShown should be true", hasCandidatesShownField.getBoolean(service))
-        } catch (e: Exception) {
-
-        }
-        assertTrue("showCandidateView state setup executed", true)
+    fun test_5_23_30_ShowCandidateViewWithMocks() = withTestIme(afterIdle = { assertEquals(listOf(true), candidateRequests) }) {
+        val view = createMockCandidateView()
+        set("mCandidateView", view)
+        setSuggestions(LinkedList(listOf(createCandidate("a", "啊"))), true, "1")
+        assertTrue(field("hasCandidatesShown"))
+        call("showCandidateView")
     }
     @Test
-    fun test_5_23_31_SetCandidatesViewShownWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var hasCandidatesShownField: Field = LIMEService::class.java.getDeclaredField("hasCandidatesShown")
-            hasCandidatesShownField.setAccessible(true)
-            hasCandidatesShownField.setBoolean(service, true)
-            assertTrue("hasCandidatesShown should be true", hasCandidatesShownField.getBoolean(service))
-            hasCandidatesShownField.setBoolean(service, false)
-            assertFalse("hasCandidatesShown should be false", hasCandidatesShownField.getBoolean(service))
-        } catch (e: Exception) {
-
-        }
-        assertTrue("setCandidatesViewShown state setup executed", true)
+    fun test_5_23_31_SetCandidatesViewShownWithMocks() = withTestIme {
+        onInitializeInterface()
+        val marker = View(this)
+        setCandidatesView(marker)
+        val frame = marker.parent as android.widget.FrameLayout
+        setSuggestions(LinkedList(listOf(createCandidate("a", "啊"))), true, "1")
+        setCandidatesViewShown(true)
+        assertTrue(field("hasCandidatesShown"))
+        assertEquals(candidatesHiddenVisibility, frame.visibility)
+        call("hideCandidateView")
+        setCandidatesViewShown(false)
+        assertFalse(field("hasCandidatesShown"))
+        assertEquals(candidatesHiddenVisibility, frame.visibility)
     }
     @Test
-    fun test_5_23_32_OnComputeInsetsWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
+    fun test_5_23_32_OnComputeInsetsWithMocks() = withTestIme {
+        onInitializeInterface()
+        setInputView(onCreateInputView())
+        val decor = window.window!!.decorView
+        decor.layout(0, 0, 800, 600)
+        val insets = android.inputmethodservice.InputMethodService.Insets().apply {
+            contentTopInsets = -1
+            visibleTopInsets = -1
+            touchableInsets = -1
         }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        injectMockComponents(service, mockCandidateView, mockInputView, null, null)
-        try {
-            var insets: android.inputmethodservice.InputMethodService.Insets = android.inputmethodservice.InputMethodService.Insets()
-            service.onComputeInsets(insets)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("onComputeInsets code paths executed", true)
+        onComputeInsets(insets)
+        assertEquals(600, insets.contentTopInsets)
+        assertEquals(600, insets.visibleTopInsets)
+        assertEquals(android.inputmethodservice.InputMethodService.Insets.TOUCHABLE_INSETS_VISIBLE, insets.touchableInsets)
     }
     @Test
-    fun test_5_23_33_OnEvaluateFullscreenModeWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var result: Boolean = service.onEvaluateFullscreenMode()
-        } catch (e: Exception) {
-
-        }
-        assertTrue("onEvaluateFullscreenMode code paths executed", true)
+    fun test_5_23_33_OnEvaluateFullscreenModeWithMocks() = withTestIme {
+        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val tooTall = resources.displayMetrics.heightPixels > resources.getDimension(R.dimen.max_height_for_fullscreen)
+        assertEquals(landscape && !(tooTall && maxWidth > 900), onEvaluateFullscreenMode())
     }
     @Test
     fun test_5_23_34_OnCreateWithMocks() {
@@ -7689,24 +7459,14 @@ open class LIMEServiceTest {
         assertTrue("onCreate code paths executed", true)
     }
     @Test
-    fun test_5_23_35_OnInitializeInterfaceWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            service.onInitializeInterface()
-        } catch (e: Exception) {
-
-        }
-        assertTrue("onInitializeInterface code paths executed", true)
+    fun test_5_23_35_OnInitializeInterfaceWithMocks() = withTestIme {
+        onInitializeInterface()
+        val container = field<View>("mCandidateInInputView")
+        assertSame(container.findViewById<View>(R.id.keyboard), field<LIMEKeyboardView>("mInputView"))
+        assertSame(container.findViewById<View>(R.id.candidatesView), field<CandidateView>("mCandidateViewInInputView"))
+        assertSame(field<CandidateView>("mCandidateViewInInputView"), field<CandidateView>("mCandidateView"))
+        assertNotNull(field<LIMEKeyboardSwitcher>("mKeyboardSwitcher"))
+        assertEquals(field<LIMEPreferenceManager>("mLIMEPref").getKeyboardTheme(), field<Int>("mKeyboardThemeIndex"))
     }
     @Test
     fun test_5_23_36_OnCreateCandidatesViewWithMocks() {
@@ -7725,128 +7485,65 @@ open class LIMEServiceTest {
         assertTrue("onCreateCandidatesView code paths executed", true)
     }
     @Test
-    fun test_5_23_37_HandleOptionsWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
+    fun test_5_23_37_HandleOptionsWithMocks() = withDialogIme {
+        set("mShowArrowKeys", 0)
+        for ((mode, label) in listOf(
+            LIMEBaseKeyboard.SPLIT_KEYBOARD_NEVER to R.string.split_keyboard,
+            LIMEBaseKeyboard.SPLIT_KEYBOARD_ALWAYS to R.string.merge_keyboard
+        )) {
+            set("mSplitKeyboard", mode)
+            val labels = menu("handleOptions").labels()
+            assertEquals(getString(label), labels[labels.lastIndex - 1])
+            assertEquals(getString(R.string.voice_input), labels.last())
+            field<android.app.AlertDialog>("mOptionsDialog").dismiss()
         }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            var hasHardKeyboardField: Field = LIMEService::class.java.getDeclaredField("mHasHardKeyboard")
-            hasHardKeyboardField.setAccessible(true)
-            hasHardKeyboardField.setBoolean(service, true)
-            var handleOptionsMethod: Method = LIMEService::class.java.getDeclaredMethod("handleOptions")
-            handleOptionsMethod.setAccessible(true)
-            handleOptionsMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        try {
-            var hasHardKeyboardField: Field = LIMEService::class.java.getDeclaredField("mHasHardKeyboard")
-            hasHardKeyboardField.setAccessible(true)
-            hasHardKeyboardField.setBoolean(service, false)
-            var handleOptionsMethod: Method = LIMEService::class.java.getDeclaredMethod("handleOptions")
-            handleOptionsMethod.setAccessible(true)
-            handleOptionsMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("handleOptions code paths executed", true)
     }
     @Test
-    fun test_5_23_38_HandleOptionsLambdaWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            var activeIMField: Field = LIMEService::class.java.getDeclaredField("activeIM")
-            activeIMField.setAccessible(true)
-            activeIMField.set(service, "phonetic")
-            var mEnglishOnlyField: Field = LIMEService::class.java.getDeclaredField("mEnglishOnly")
-            mEnglishOnlyField.setAccessible(true)
-            mEnglishOnlyField.setBoolean(service, false)
-            var handleOptionsMethod: Method = LIMEService::class.java.getDeclaredMethod("handleOptions")
-            handleOptionsMethod.setAccessible(true)
-            handleOptionsMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("handleOptions lambda setup executed", true)
+    fun test_5_23_38_HandleOptionsLambdaWithMocks() = withDialogIme {
+        activeIM = "phonetic"
+        set("mEnglishOnly", false)
+        val list = menu("handleOptions")
+        val index = list.labels().indexOf(getString(R.string.han_convert_option_list))
+        assertTrue(index >= 0)
+        val options = field<android.app.AlertDialog>("mOptionsDialog")
+        assertTrue(list.performItemClick(null, index, list.getItemIdAtPosition(index)))
+        assertFalse(options.isShowing)
+        val picker = field<android.app.AlertDialog>("mOptionsDialog")
+        assertTrue(picker.isShowing)
+        assertEquals(resources.getStringArray(R.array.han_convert_options).toList(), picker.listView.labels())
     }
     @Test
-    fun test_5_23_39_CommitTypedWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputConnection: InputConnection = createMockInputConnection()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var composingField: Field = LIMEService::class.java.getDeclaredField("mComposing")
-            composingField.setAccessible(true)
-            composingField.set(service, StringBuilder("test"))
-            var commitTypedMethod: Method = LIMEService::class.java.getDeclaredMethod("commitTyped", InputConnection::class.java)
-            commitTypedMethod.setAccessible(true)
-            commitTypedMethod.invoke(service, mockInputConnection)
-        } catch (e: Exception) {
-
-        }
-        try {
-            var composingField: Field = LIMEService::class.java.getDeclaredField("mComposing")
-            composingField.setAccessible(true)
-            composingField.set(service, StringBuilder())
-            var commitTypedMethod: Method = LIMEService::class.java.getDeclaredMethod("commitTyped", InputConnection::class.java)
-            commitTypedMethod.setAccessible(true)
-            commitTypedMethod.invoke(service, mockInputConnection)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("commitTyped code paths executed", true)
+    fun test_5_23_39_CommitTypedWithMocks() = withTestIme {
+        prepareInput()
+        set("mComposing", StringBuilder("test"))
+        set("selectedCandidate", createCandidate("test", "測試"))
+        val commit = LIMEService::class.java.getDeclaredMethod("commitTyped", InputConnection::class.java)
+        commit.isAccessible = true
+        commit.invoke(this, connection)
+        verify(connection).commitText("測試", 1)
+        assertTrue(field<StringBuilder>("mComposing").isEmpty())
+        set("selectedCandidate", null)
+        commit.invoke(this, connection)
+        verify(connection, times(1)).commitText(any(), anyInt())
     }
     @Test
-    fun test_5_23_40_InitOnStartInputWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
+    fun test_5_23_40_InitOnStartInputWithMocks() = withTestIme {
+        onInitializeInterface()
+        field<LIMEPreferenceManager>("mLIMEPref").setLanguageMode(false)
+        val info = EditorInfo().apply {
+            inputType = EditorInfo.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
         }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            var mPredictionOnField: Field = LIMEService::class.java.getDeclaredField("mPredictionOn")
-            mPredictionOnField.setAccessible(true)
-            var mEnglishOnlyField: Field = LIMEService::class.java.getDeclaredField("mEnglishOnly")
-            mEnglishOnlyField.setAccessible(true)
-            mPredictionOnField.setBoolean(service, true)
-            mEnglishOnlyField.setBoolean(service, false)
-            mPredictionOnField.setBoolean(service, false)
-            mEnglishOnlyField.setBoolean(service, true)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("initOnStartInput code paths simulated", true)
+        call("initOnStartInput", info)
+        assertTrue(field("mPredictionOn"))
+        assertFalse(field("mEnglishOnly"))
+        assertFalse(field("mPasswordField"))
+        assertEquals(info.imeOptions, field<Int>("mImeOptions"))
+        info.inputType = EditorInfo.TYPE_CLASS_TEXT or EditorInfo.TYPE_TEXT_VARIATION_PASSWORD
+        call("initOnStartInput", info)
+        assertFalse(field("mPredictionOn"))
+        assertTrue(field("mEnglishOnly"))
+        assertTrue(field("mPasswordField"))
     }
     @Test
     fun test_5_23_40_NumberAndDecimalInputsUsePhoneKeyboardRoute() {
@@ -7870,60 +7567,25 @@ open class LIMEServiceTest {
         assertTrue("Visible password fields remain English-only", LIMEService.isForcedEnglishTextVariation(EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD))
     }
     @Test
-    fun test_5_23_41_TranslateKeyDownWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
+    fun test_5_23_41_TranslateKeyDownWithMocks() = withTestIme {
+        prepareInput()
+        set("mEnglishOnly", true)
+        set("mPredictionOn", false)
+        for ((key, text) in listOf(KeyEvent.KEYCODE_A to "a", KeyEvent.KEYCODE_1 to "1", KeyEvent.KEYCODE_SPACE to " ")) {
+            assertEquals(true, call("translateKeyDown", key, KeyEvent(KeyEvent.ACTION_DOWN, key)))
+            verify(connection).commitText(text, 1)
         }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            var translateMethod: Method = LIMEService::class.java.getDeclaredMethod("translateKeyDown", Int::class.javaPrimitiveType!!, KeyEvent::class.java)
-            translateMethod.setAccessible(true)
-            var letterEvent: android.view.KeyEvent = android.view.KeyEvent(android.os.SystemClock.uptimeMillis(), android.os.SystemClock.uptimeMillis(), android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_A, 0)
-            translateMethod.invoke(service, android.view.KeyEvent.KEYCODE_A, letterEvent)
-            var numEvent: android.view.KeyEvent = android.view.KeyEvent(android.os.SystemClock.uptimeMillis(), android.os.SystemClock.uptimeMillis(), android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_1, 0)
-            translateMethod.invoke(service, android.view.KeyEvent.KEYCODE_1, numEvent)
-            var spaceEvent: android.view.KeyEvent = android.view.KeyEvent(android.os.SystemClock.uptimeMillis(), android.os.SystemClock.uptimeMillis(), android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_SPACE, 0)
-            translateMethod.invoke(service, android.view.KeyEvent.KEYCODE_SPACE, spaceEvent)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("translateKeyDown code paths executed", true)
     }
     @Test
-    fun test_5_23_42_TranslateKeyDownLambdaWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            var hasPhysicalKeyPressedField: Field = LIMEService::class.java.getDeclaredField("hasPhysicalKeyPressed")
-            hasPhysicalKeyPressedField.setAccessible(true)
-            hasPhysicalKeyPressedField.setBoolean(service, true)
-            var mEnglishOnlyField: Field = LIMEService::class.java.getDeclaredField("mEnglishOnly")
-            mEnglishOnlyField.setAccessible(true)
-            mEnglishOnlyField.setBoolean(service, false)
-            var translateMethod: Method = LIMEService::class.java.getDeclaredMethod("translateKeyDown", Int::class.javaPrimitiveType!!, KeyEvent::class.java)
-            translateMethod.setAccessible(true)
-            var letterEvent: android.view.KeyEvent = android.view.KeyEvent(android.os.SystemClock.uptimeMillis(), android.os.SystemClock.uptimeMillis(), android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_B, 0)
-            translateMethod.invoke(service, android.view.KeyEvent.KEYCODE_B, letterEvent)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("translateKeyDown lambda scheduled for execution", true)
+    fun test_5_23_42_TranslateKeyDownLambdaWithMocks() = withTestIme {
+        prepareInput()
+        set("hasPhysicalKeyPressed", true)
+        set("mEnglishOnly", false)
+        val key = KeyEvent.KEYCODE_B
+        assertEquals(true, call("translateKeyDown", key, KeyEvent(KeyEvent.ACTION_DOWN, key)))
+        awaitQuery()
+        assertFalse(field("hasPhysicalKeyPressed"))
+        assertEquals("b", field<StringBuilder>("mComposing").toString())
     }
     @Test
     fun test_5_23_43_GetVibratorWithMocks() {
@@ -7944,100 +7606,61 @@ open class LIMEServiceTest {
         assertTrue("getVibrator code paths executed", true)
     }
     @Test
-    fun test_5_23_44_UpdateEnglishPredictionWithMocks() {
-        var service: LIMEService = LIMEService()
+    fun test_5_23_44_UpdateEnglishPredictionWithMocks() = withTestIme {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        val enabled = prefs.getBoolean("english_dictionary_enable", true)
         try {
-            service.onCreate()
-        } catch (e: Exception) {
-
+            prefs.edit().putBoolean("english_dictionary_enable", true).apply()
+            set("tempEnglishWord", StringBuffer("hello"))
+            set("tempEnglishList", LinkedList<Mapping?>())
+            set("mPredictionOn", true)
+            onInitializeInterface()
+            `when`(connection.getTextAfterCursor(1, 1)).thenReturn("x")
+            `when`(connection.getTextBeforeCursor(5, 1)).thenReturn("hello")
+            call("updateEnglishPrediction")
+            awaitQuery()
+            verify(connection).getTextAfterCursor(1, 1)
+            verify(connection).getTextBeforeCursor(5, 1)
+            assertTrue(field<List<Mapping>>("tempEnglishList").isNotEmpty())
+        } finally {
+            prefs.edit().putBoolean("english_dictionary_enable", enabled).apply()
         }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        injectMockComponents(service, mockCandidateView, null, null, null)
-        try {
-            var tempEnglishWordField: Field = LIMEService::class.java.getDeclaredField("tempEnglishWord")
-            tempEnglishWordField.setAccessible(true)
-            tempEnglishWordField.set(service, StringBuffer("hello"))
-            var mPredictionOnField: Field = LIMEService::class.java.getDeclaredField("mPredictionOn")
-            mPredictionOnField.setAccessible(true)
-            mPredictionOnField.setBoolean(service, true)
-            var updateMethod: Method = LIMEService::class.java.getDeclaredMethod("updateEnglishPrediction")
-            updateMethod.setAccessible(true)
-            updateMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("updateEnglishPrediction code paths executed", true)
     }
     @Test
-    fun test_5_23_45_OnTextWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
+    fun test_5_23_45_OnTextWithMocks() = withTestIme {
+        prepareInput()
+        val order = inOrder(connection)
+        for (text in listOf("Hello", "測試", "")) {
+            onText(text)
+            order.verify(connection).beginBatchEdit()
+            order.verify(connection).commitText(text, 1)
+            order.verify(connection).endBatchEdit()
         }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockInputConnection: InputConnection = createMockInputConnection()
-        injectMockComponents(service, mockCandidateView, mockInputView, null, null)
-        try {
-            service.onText("Hello")
-            service.onText("測試")
-            service.onText("")
-        } catch (e: Exception) {
-
-        }
-        assertTrue("onText code paths executed", true)
     }
     @Test
-    fun test_5_23_46_RestoreKeyboardLambdaWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            var hasPhysicalKeyPressedField: Field = LIMEService::class.java.getDeclaredField("hasPhysicalKeyPressed")
-            hasPhysicalKeyPressedField.setAccessible(true)
-            hasPhysicalKeyPressedField.setBoolean(service, true)
-            Mockito.`when`(mockInputView.getVisibility()).thenReturn(android.view.View.GONE)
-            var restoreMethod: Method = LIMEService::class.java.getDeclaredMethod("restoreKeyboardViewIfHidden", Boolean::class.javaPrimitiveType!!)
-            restoreMethod.setAccessible(true)
-            restoreMethod.invoke(service, true)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("restoreKeyboardViewIfHidden lambda scheduled", true)
+    fun test_5_23_46_RestoreKeyboardLambdaWithMocks() = withTestIme {
+        onInitializeInterface()
+        val input = field<LIMEKeyboardView>("mInputView")
+        input.visibility = View.GONE
+        set("hasPhysicalKeyPressed", true)
+        set("mComposing", StringBuilder("a"))
+        restoreKeyboardViewIfHidden(false)
+        assertTrue(isKeyboardViewHidden)
+        restoreKeyboardViewIfHidden(true)
+        assertEquals(View.VISIBLE, input.visibility)
+        assertEquals(View.VISIBLE, field<View>("mCandidateInInputView").visibility)
+        assertEquals(View.VISIBLE, field<View>("mCandidateViewInInputView").visibility)
+        assertFalse(field("hasPhysicalKeyPressed"))
     }
     @Test
-    fun test_5_23_47_SwitchBackToLIMEWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
-        }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        var mockSwitcher: LIMEKeyboardSwitcher = createMockKeyboardSwitcher()
-        injectMockComponents(service, mockCandidateView, mockInputView, mockSwitcher, null)
-        try {
-            var switchBackMethod: Method = LIMEService::class.java.getDeclaredMethod("switchBackToLIME")
-            switchBackMethod.setAccessible(true)
-            switchBackMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("switchBackToLIME code paths executed", true)
+    fun test_5_23_47_SwitchBackToLIMEWithMocks() = withTestIme {
+        set("mIsVoiceInputActive", true)
+        call("startMonitoringIMEChanges")
+        assertNotNull(field<Any?>("mInputMethodObserver"))
+        call("switchBackToLIME")
+        assertEquals(android.content.ComponentName(this, LIMEService::class.java).flattenToShortString(), switches.single())
+        assertNull(field<Any?>("mInputMethodObserver"))
+        assertFalse(field("mIsVoiceInputActive"))
     }
     @Test
     fun test_5_23_48_StartMonitoringIMEChangesLambdaWithMocks() {
@@ -8076,25 +7699,21 @@ open class LIMEServiceTest {
         assertTrue("registerVoiceInputReceiver code paths executed", true)
     }
     @Test
-    fun test_5_23_50_SetNavigationBarIconsDarkWithMocks() {
-        var service: LIMEService = LIMEService()
-        try {
-            service.onCreate()
-        } catch (e: Exception) {
-
+    fun test_5_23_50_SetNavigationBarIconsDarkWithMocks() = withTestIme {
+        onInitializeInterface()
+        val bar = window.window!!
+        val controller = androidx.core.view.WindowCompat.getInsetsController(bar, bar.decorView)
+        for ((theme, color) in listOf(0 to R.color.keyboard_background_light, 1 to R.color.keyboard_background_dark)) {
+            set("mKeyboardThemeIndex", theme)
+            call("applyNavigationBarTheme")
+            val expected = androidx.core.content.ContextCompat.getColor(this, color)
+            assertEquals(expected, bar.navigationBarColor)
+            val background = field<View>("mCandidateInInputView").background as android.graphics.drawable.ColorDrawable
+            assertEquals(expected, background.color)
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                assertEquals(theme == 0, controller.isAppearanceLightNavigationBars)
+            }
         }
-        ensureLIMEPrefInitialized(service)
-        var mockCandidateView: CandidateView = createMockCandidateView()
-        var mockInputView: LIMEKeyboardView = createMockInputView()
-        injectMockComponents(service, mockCandidateView, mockInputView, null, null)
-        try {
-            var setNavBarMethod: Method = LIMEService::class.java.getDeclaredMethod("setNavigationBarIconsDark")
-            setNavBarMethod.setAccessible(true)
-            setNavBarMethod.invoke(service)
-        } catch (e: Exception) {
-
-        }
-        assertTrue("setNavigationBarIconsDark code paths executed", true)
     }
     @Test
     fun test_5_21_13_BuildActivatedIMList_EmptyState() {
@@ -8110,7 +7729,6 @@ open class LIMEServiceTest {
         helper.getField<LIMEPreferenceManager>("mLIMEPref")!!.setIMActivatedState("")
         helper.invokeMethod("buildActivatedIMList", arrayOf())
         assertEquals(emptyList<String>(), helper.getField<List<String>>("activatedIMList"))
-        assertTrue("buildActivatedIMList empty state completed", true)
     }
     @Test
     fun test_5_21_14_BuildActivatedIMList_WithState() {
@@ -8126,7 +7744,6 @@ open class LIMEServiceTest {
         helper.getField<LIMEPreferenceManager>("mLIMEPref")!!.setIMActivatedState("1;5;6")
         helper.invokeMethod("buildActivatedIMList", arrayOf())
         assertEquals(listOf("cj", "dayi", "phonetic"), helper.getField<List<String>>("activatedIMList"))
-        assertTrue("buildActivatedIMList with state completed", true)
     }
     @Test
     fun test_5_21_15_SwitchToNextIM_Forward() {
@@ -8153,7 +7770,6 @@ open class LIMEServiceTest {
         helper.setField("activeIM", "cj")
         helper.getField<LIMEPreferenceManager>("mLIMEPref")!!.setIMActivatedState("1;5;6")
         helper.assertSwitchIM(true, "dayi")
-        assertTrue("Forward switch test completed", true)
     }
     @Test
     fun test_5_21_16_SwitchToNextIM_Backward() {
@@ -8180,7 +7796,6 @@ open class LIMEServiceTest {
         helper.setField("activeIM", "dayi")
         helper.getField<LIMEPreferenceManager>("mLIMEPref")!!.setIMActivatedState("1;5;6")
         helper.assertSwitchIM(false, "cj")
-        assertTrue("Backward switch test completed", true)
     }
     @Test
     fun test_5_21_17_SwitchToNextIM_WrapForward() {
@@ -8207,7 +7822,6 @@ open class LIMEServiceTest {
         helper.setField("activeIM", "phonetic")
         helper.getField<LIMEPreferenceManager>("mLIMEPref")!!.setIMActivatedState("1;5;6")
         helper.assertSwitchIM(true, "cj")
-        assertTrue("Wrap-forward test completed", true)
     }
     @Test
     fun test_5_21_18_SwitchToNextIM_WrapBackward() {
@@ -8234,7 +7848,6 @@ open class LIMEServiceTest {
         helper.setField("activeIM", "cj")
         helper.getField<LIMEPreferenceManager>("mLIMEPref")!!.setIMActivatedState("1;5;6")
         helper.assertSwitchIM(false, "phonetic")
-        assertTrue("Wrap-backward test completed", true)
     }
     @Test
     fun test_5_21_19_SwitchToNextIM_SingleIM() {
@@ -8255,7 +7868,6 @@ open class LIMEServiceTest {
         helper.setField("activeIM", "phonetic")
         helper.getField<LIMEPreferenceManager>("mLIMEPref")!!.setIMActivatedState("6")
         helper.assertSwitchIM(true, "phonetic")
-        assertTrue("Single IM switch test completed", true)
     }
     @Test
     fun test_5_21_20_BuildActivatedIMList_IndexOutOfBounds() {
@@ -8271,7 +7883,6 @@ open class LIMEServiceTest {
         helper.getField<LIMEPreferenceManager>("mLIMEPref")!!.setIMActivatedState("0;50;100")
         helper.invokeMethod("buildActivatedIMList", arrayOf())
         assertEquals(listOf("custom"), helper.getField<List<String>>("activatedIMList"))
-        assertTrue("Index out of bounds test completed", true)
     }
     @Test
     fun test_5_21_21_SwitchToNextIM_ActiveNotInList() {
@@ -8298,35 +7909,29 @@ open class LIMEServiceTest {
         helper.setField("activeIM", "array")
         helper.getField<LIMEPreferenceManager>("mLIMEPref")!!.setIMActivatedState("1;5;6")
         helper.assertSwitchIM(true, "dayi")
-        assertTrue("Unknown activeIM test completed", true)
     }
     @Test
     fun test_5_21_22_BuildActivatedIMList_CacheHit() {
-        var helper: MockInputMethodServiceHelper = MockInputMethodServiceHelper()
-        var service: LIMEService = helper.getService()
+        val helper = MockInputMethodServiceHelper()
         helper.initializeLIMEPref()
-        helper.injectAllMocks()
-        var imList: ArrayList<Any?> = ArrayList()
-        imList.add("cj")
-        imList.add("dayi")
-        helper.setField("activatedIMList", imList)
-        var fullNameList: ArrayList<Any?> = ArrayList()
-        fullNameList.add("倉頡輸入法")
-        fullNameList.add("大易輸入法")
-        helper.setField("activatedIMFullNameList", fullNameList)
-        var shortNameList: ArrayList<Any?> = ArrayList()
-        shortNameList.add("倉頡")
-        shortNameList.add("大易")
-        helper.setField("activatedIMShortNameList", shortNameList)
+        val codes = listOf("cj", "dayi")
+        val names = listOf("倉頡輸入法", "大易輸入法")
+        val shortNames = listOf("倉頡", "大易")
+        // 快取命中時須沿用三份清單，任何清空或改寫都會直接拋出例外。
+        val cached = mapOf(
+            "activatedIMList" to java.util.Collections.unmodifiableList(codes),
+            "activatedIMFullNameList" to java.util.Collections.unmodifiableList(names),
+            "activatedIMShortNameList" to java.util.Collections.unmodifiableList(shortNames)
+        )
+        for ((name, list) in cached) helper.setField(name, list)
         helper.setField("mIMActivatedState", "1;5")
         helper.setField("activeIM", "cj")
         helper.getField<LIMEPreferenceManager>("mLIMEPref")!!.setIMActivatedState("1;5")
         helper.invokeMethod("buildActivatedIMList", arrayOf())
-        assertEquals(listOf("cj", "dayi"), helper.getField<List<String>>("activatedIMList"))
-        @Suppress("UNCHECKED_CAST")
-        var resultList: MutableList<String> = helper.getField<MutableList<String>>("activatedIMList")!!
-        assertNotNull("List should not be null after cache hit", resultList)
-        assertTrue("Cache hit test completed", true)
+        for ((name, list) in cached) assertSame(list, helper.getField<List<String>>(name))
+        assertEquals(codes, helper.getField<List<String>>("activatedIMList"))
+        assertEquals(names, helper.getField<List<String>>("activatedIMFullNameList"))
+        assertEquals(shortNames, helper.getField<List<String>>("activatedIMShortNameList"))
     }
     @Test
     fun test_8_7_EnglishAutoCapRecognizesNewlinesQuotesAndAbbreviations() {
