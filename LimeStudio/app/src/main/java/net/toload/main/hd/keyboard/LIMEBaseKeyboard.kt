@@ -1318,7 +1318,6 @@ open class LIMEBaseKeyboard(
     private fun matchesKeyboardMode(rowMode: Int): Boolean {
         if (rowMode == 0 || rowMode == mKeyboardMode) return true
         return when (rowMode) {
-            R.id.mode_symbols_normal -> mKeyboardMode != R.id.mode_symbols_keepass
             R.id.mode_normal -> mKeyboardMode == LIMEKeyboardSwitcher.MODE_TEXT
             R.id.mode_url -> mKeyboardMode == LIMEKeyboardSwitcher.MODE_URL
             R.id.mode_email -> mKeyboardMode == LIMEKeyboardSwitcher.MODE_EMAIL

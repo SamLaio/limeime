@@ -492,7 +492,7 @@ open class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: C
                 SYMBOLS_KEYBOARD_3 -> R.xml.symbols3
                 else -> R.xml.symbols1
             }
-            kid = KeyboardId(xml, if (mService.isKeepassImeEnabled()) R.id.mode_symbols_keepass else 0)
+            kid = KeyboardId(xml)
         } else {
             when (mode) {
                 MODE_PHONE ->                    //Log.i("ART","KBMODE ->: phone");

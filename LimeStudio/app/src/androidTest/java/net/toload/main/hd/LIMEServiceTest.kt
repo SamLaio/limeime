@@ -5105,7 +5105,7 @@ open class LIMEServiceTest {
                         if (!switcher.isSymbols) switcher.toggleSymbols()
                         for (symbol in "@~【") {
                             val keys = codes()
-                            assertEquals(enabled != false, -106 in keys)
+                            assertFalse(LIMEKeyboardView.KEYCODE_KEEPASS in keys)
                             assertTrue(symbol.code in keys)
                             assertTrue(32 in keys)
                             if (symbol == '@') assertTrue("0123456789+.".all { it.code in keys })
