@@ -14,6 +14,9 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.core.os.ConfigurationCompat
 import androidx.preference.PreferenceManager
 import androidx.test.platform.app.InstrumentationRegistry
@@ -4634,25 +4637,55 @@ open class LIMEServiceTest {
             val receiver = getPrivateField<android.content.BroadcastReceiver>(this, "mKeepassImeReceiver")
             receiver.onReceive(this, Intent(LimeKeepassImeSelectActivity.actionSelectResult)
                 .putExtra(LimeKeepassImeSelectActivity.extraSelected, selected)
-                .putExtra(LimeKeepassImeSelectActivity.extraPassword, "123"))
+                .putExtra(LimeKeepassImeSelectActivity.extraUsername, "user")
+                .putExtra(LimeKeepassImeSelectActivity.extraPassword, "123")
+                .putExtra(LimeKeepassImeSelectActivity.extraUrl, "https://example.invalid")
+                .putExtra(LimeKeepassImeSelectActivity.extraNotes, "測試")
+                .putStringArrayListExtra(LimeKeepassImeSelectActivity.extraImeFieldLabels, arrayListOf("測試卡號"))
+                .putStringArrayListExtra(LimeKeepassImeSelectActivity.extraImeFieldValues, arrayListOf("0000")))
         }
 
-        fun select(info: EditorInfo): View {
-            val constructor = LIMEService::class.java.declaredClasses.single { it.simpleName == "KeepassTarget" }
-                .getDeclaredConstructor(EditorInfo::class.java).apply { isAccessible = true }
-            setPrivateField(this, "mKeepassTarget", constructor.newInstance(info))
+        override fun startActivity(intent: Intent) {
+            assertEquals(LimeKeepassImeSelectActivity::class.java.name, intent.component?.className)
+        }
+
+        fun openSelector(info: EditorInfo) {
+            start(info)
+            onKey(LIMEKeyboardView.KEYCODE_KEEPASS, null)
+            assertNotNull(getPrivateField<Any?>(this, "mKeepassTarget"))
             onFinishInput()
             start(fieldInfo(42, packageName))
+        }
+
+        fun returnFromSelector(info: EditorInfo) {
+            openSelector(info)
             result(true)
             onFinishInput()
             start(info)
+        }
+
+        fun select(info: EditorInfo): View {
+            returnFromSelector(info)
+            if (info.fieldId <= 0 && info.fieldName.isNullOrBlank()) confirmationButton().performClick()
             return passwordButton()
         }
 
-        fun passwordButton(): View {
-            val panel = getPrivateField<android.view.ViewGroup>(this, "mKeepassPanel")
-            val row = panel.getChildAt(1) as android.view.ViewGroup
-            return row.getChildAt(0)
+        val panel: LinearLayout get() = getPrivateField(this, "mKeepassPanel")
+
+        fun buttons(): List<Button> = (1 until panel.childCount).flatMap { index ->
+            val row = panel.getChildAt(index) as LinearLayout
+            (0 until row.childCount).map { row.getChildAt(it) as Button }
+        }
+
+        fun passwordButton() = buttons().single { it.text == getString(R.string.keepass_entry_password) }
+
+        fun confirmationButton(): Button {
+            val target = getPrivateField<Any>(this, "mKeepassTarget")
+            assertNull(getPrivateField<Any?>(target, "session"))
+            assertEquals(getString(R.string.keepass_keyboard_confirm_hint), (panel.getChildAt(0) as TextView).text.toString())
+            assertEquals(listOf(R.string.keepass_keyboard_confirm_field, R.string.keepass_keyboard_return,
+                R.string.keepass_keyboard_lock).map { getString(it) }, buttons().map { it.text.toString() })
+            return buttons().first()
         }
 
         fun assertCleared() {
@@ -4660,6 +4693,7 @@ open class LIMEServiceTest {
             assertFalse(getPrivateField<Boolean>(this, "mKeepassSelectionReady"))
             assertNull(getPrivateField<View?>(this, "mKeepassPanel"))
             assertEquals("", getPrivateField<String>(this, "mKeepassSelectedPassword"))
+            assertEquals(View.VISIBLE, getPrivateField<View>(this, "mInputView").visibility)
         }
     }
 
@@ -4684,6 +4718,124 @@ open class LIMEServiceTest {
                 if (previous == null) remove(unlocked) else putLong(unlocked, previous)
             }.commit()
         }
+    }
+
+    private fun checkAnonymousReturn(resultFirst: Boolean) = withSelectionService {
+        for (id in listOf(-1, 0)) {
+            openSelector(fieldInfo(id))
+            if (resultFirst) result(true)
+            onFinishInput()
+            val other = mock(InputConnection::class.java)
+            `when`(other.commitText("123", 1)).thenReturn(true)
+            connection = other
+            start(fieldInfo(id))
+            if (!resultFirst) result(true)
+            confirmationButton()
+            messages.clear()
+            LIMEService::class.java.getDeclaredMethod("commitKeepassField", String::class.java, String::class.java)
+                .apply { isAccessible = true }.invoke(this, getString(R.string.keepass_entry_password), "123")
+            verify(other, never()).commitText(any(CharSequence::class.java), anyInt())
+            verify(other, never()).sendKeyEvent(any(KeyEvent::class.java))
+            assertTrue(messages.isEmpty())
+            assertCleared()
+        }
+    }
+
+    @Test
+    fun anonymousReturnAfterResultRequiresConfirmation() = checkAnonymousReturn(resultFirst = true)
+
+    @Test
+    fun anonymousReturnBeforeResultRequiresConfirmation() = checkAnonymousReturn(resultFirst = false)
+
+    @Test
+    fun anonymousEditorFeatureMismatchClearsSelection() = withSelectionService {
+        for (other in listOf(fieldInfo(-1).apply { hintText = "別欄" },
+            fieldInfo(-1).apply { label = "別欄" }, fieldInfo(-1).apply { imeOptions = EditorInfo.IME_ACTION_NEXT })) {
+            openSelector(fieldInfo(-1))
+            result(true)
+            onFinishInput()
+            start(other)
+            assertCleared()
+        }
+    }
+
+    @Test
+    fun anonymousConfirmationFillsOnlyCurrentField() = withSelectionService {
+        val first = connection!!
+        val second = mock(InputConnection::class.java)
+        `when`(first.commitText("123", 1)).thenReturn(true)
+        returnFromSelector(fieldInfo(-1))
+        val confirm = confirmationButton()
+        verify(first, never()).commitText(any(CharSequence::class.java), anyInt())
+        verify(first, never()).sendKeyEvent(any(KeyEvent::class.java))
+        assertTrue(messages.isEmpty())
+        confirm.performClick()
+        val password = passwordButton()
+        assertTrue(buttons().all { it.isEnabled })
+        assertTrue(buttons().any { it.text == "測試卡號" })
+        verify(first, never()).commitText(any(CharSequence::class.java), anyInt())
+        password.performClick()
+        verify(first).commitText("123", 1)
+        val events = org.mockito.ArgumentCaptor.forClass(KeyEvent::class.java)
+        verify(first, times(2)).sendKeyEvent(events.capture())
+        assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP), events.allValues.map { it.action })
+        assertTrue(events.allValues.all { it.keyCode == KeyEvent.KEYCODE_TAB })
+        assertEquals(listOf(getString(R.string.keepass_entry_committed, getString(R.string.keepass_entry_password))), messages)
+        messages.clear()
+        connection = second
+        start(fieldInfo(-1))
+        assertCleared()
+        confirm.performClick()
+        password.performClick()
+        verify(second, never()).commitText(any(CharSequence::class.java), anyInt())
+        verify(second, never()).sendKeyEvent(any(KeyEvent::class.java))
+        assertTrue(messages.isEmpty())
+    }
+
+    @Test
+    fun confirmedAnonymousConnectionChangeBlocksTab() = withSelectionService {
+        val first = connection!!
+        val second = mock(InputConnection::class.java)
+        select(fieldInfo(0))
+        connection = second
+        buttons().single { it.text == getString(R.string.keepass_keyboard_next_field) }.performClick()
+        assertCleared()
+        connection = first
+        val password = select(fieldInfo(0))
+        `when`(first.commitText("123", 1)).thenAnswer { connection = second; true }
+        password.performClick()
+        assertCleared()
+        verify(first).commitText("123", 1)
+        verify(first, never()).sendKeyEvent(any(KeyEvent::class.java))
+        verify(second, never()).commitText(any(CharSequence::class.java), anyInt())
+        verify(second, never()).sendKeyEvent(any(KeyEvent::class.java))
+        assertEquals(listOf(getString(R.string.keepass_entry_commit_failed)), messages)
+    }
+
+    @Test
+    fun anonymousConfirmationRechecksTargetAndUnlock() = withSelectionService {
+        val first = connection!!
+        returnFromSelector(fieldInfo(0))
+        val cancelled = confirmationButton()
+        buttons().single { it.text == getString(R.string.keepass_keyboard_return) }.performClick()
+        assertCleared()
+        cancelled.performClick()
+        assertCleared()
+        returnFromSelector(fieldInfo(0))
+        editor.hintText = "別欄"
+        confirmationButton().performClick()
+        assertCleared()
+        returnFromSelector(fieldInfo(0))
+        connection = null
+        confirmationButton().performClick()
+        assertCleared()
+        connection = first
+        returnFromSelector(fieldInfo(0))
+        PreferenceManager.getDefaultSharedPreferences(this).edit().putLong("keepass_autofill_unlocked_at", 1L).commit()
+        confirmationButton().performClick()
+        assertCleared()
+        verify(first, never()).commitText(any(CharSequence::class.java), anyInt())
+        verify(first, never()).sendKeyEvent(any(KeyEvent::class.java))
     }
 
     @Test

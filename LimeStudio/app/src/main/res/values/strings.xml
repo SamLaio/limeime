@@ -306,6 +306,8 @@
     <string name="keepass_keyboard_loading">正在讀取 KeePass 資料庫…</string>
     <string name="keepass_keyboard_locked">請先解鎖 KeePass</string>
     <string name="keepass_keyboard_return">返回原鍵盤</string>
+    <string name="keepass_keyboard_confirm_hint">無法自動識別此欄位。請確認游標位於要填入的欄位，再點選「確認目前欄位」，或點選「返回原鍵盤」取消。</string>
+    <string name="keepass_keyboard_confirm_field">確認目前欄位</string>
     <string name="keepass_keyboard_switch_entry">切換</string>
     <string name="keepass_keyboard_backspace">⌫</string>
     <string name="keepass_keyboard_next_field">下一欄</string>
