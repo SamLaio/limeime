@@ -37,7 +37,7 @@ import net.toload.main.hd.R
 /**
  * @author Art Hung
  */
-class LIMEKeyboard(
+open class LIMEKeyboard(
     context: Context,
     xmlLayoutResId: Int,
     mode: Int,
@@ -166,14 +166,11 @@ class LIMEKeyboard(
         return shiftChanged
     }
 
-    override var isShifted: Boolean
+    override val isShifted: Boolean
         get() = if (mShiftKey != null) {
             mShiftState != SHIFT_OFF
         } else {
             super.isShifted
-        }
-        protected set(value) {
-            super.isShifted = value
         }
 
     fun setImeOptions(res: Resources, options: Int) {

@@ -33,7 +33,7 @@ import kotlin.math.abs
 import net.toload.main.hd.keyboard.LIMEBaseKeyboard.Key
 import net.toload.main.hd.R
 
-class LIMEKeyboardView : LIMEKeyboardBaseView {
+open class LIMEKeyboardView : LIMEKeyboardBaseView {
     private val mKeyHeight: Int
     private val mSpaceCaretDeadZone: Int
     private val mSpaceCaretStepPx: Int

@@ -33,14 +33,15 @@ import net.toload.main.hd.global.LIMEPreferenceManager
 import net.toload.main.hd.keyboard.LIMEKeyboard
 import net.toload.main.hd.keyboard.LIMEKeyboardView
 
-class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Context) {
+open class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Context) {
     var mInputView: LIMEKeyboardView? = null
 
     //private KeyboardId mCurrentId;
     private val mKeyboards: MutableMap<KeyboardId?, LIMEKeyboard?>?
 
-    var keyboardMode: Int = KEYBOARD_MODE_NORMAL
-        private set
+    private var currentKeyboardMode: Int = KEYBOARD_MODE_NORMAL
+    open val keyboardMode: Int
+        get() = currentKeyboardMode
 
     //private int mChnMode = MODE_TEXT_DEFAULT;
     //private int mEngMode = MODE_TEXT;
@@ -84,7 +85,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
             return 0
         }
 
-    fun setKeyboardConfigList(list: MutableList<Keyboard?>?) {
+    open fun setKeyboardConfigList(list: MutableList<Keyboard?>?) {
         if (list == null || (list.isEmpty())) return  //Jeremy '12,4,10 avoid fc when database is locked.
 
         kbMap = HashMap<String?, Keyboard?>()
@@ -95,14 +96,14 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         }
     }
 
-    fun getImConfigKeyboard(code: String?): String? {
+    open fun getImConfigKeyboard(code: String?): String? {
         if (imConfigMap != null && imConfigMap!!.get(code) != null) {
             return imConfigMap!!.get(code)
         }
         return ""
     }
 
-    fun setImConfigKeyboardList(list: MutableList<ImConfig?>?) {
+    open fun setImConfigKeyboardList(list: MutableList<ImConfig?>?) {
         if (list == null || list.isEmpty()) return  //Jeremy '12,4,10 avoid fc when database is locked.
 
         imConfigMap = HashMap<String?, String?>()
@@ -113,7 +114,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         }
     }
 
-    fun setActivatedIMList(ImCodes: MutableList<String?>?, shortnames: MutableList<String?>?) {
+    open fun setActivatedIMList(ImCodes: MutableList<String?>?, shortnames: MutableList<String?>?) {
         if (DEBUG) Log.i(TAG, "setActiveKeyboardList()")
         if (ImCodes == null || shortnames == null) return
 
@@ -170,7 +171,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
             return ""
         }
 
-    fun setInputView(inputView: LIMEKeyboardView?) {
+    open fun setInputView(inputView: LIMEKeyboardView?) {
         mInputView = inputView
     }
 
@@ -181,7 +182,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         }
     }
 
-    fun resetKeyboards(forceCreate: Boolean) {
+    open fun resetKeyboards(forceCreate: Boolean) {
         if (DEBUG) Log.i(TAG, "resetKeyboards(): forceCreate:" + forceCreate)
         if (forceCreate) clearKeyboards()
         // Configuration change is coming after the keyboard gets recreated. So don't rely on that.
@@ -426,7 +427,15 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
     val symbolPage: Int?
         get() = if (isSymbols) mCurrentSymbolsKeyboard else null
 
-    @JvmOverloads
+    open fun setKeyboardMode(
+        imCode: String?,
+        mode: Int,
+        imeOptions: Int,
+        isIm: Boolean,
+        isSymbol: Boolean,
+        isShift: Boolean
+    ) = setKeyboardMode(imCode, mode, imeOptions, isIm, isSymbol, isShift, symbolPage)
+
     fun setKeyboardMode(
         imCode: String?,
         mode: Int,
@@ -434,7 +443,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         isIm: Boolean,
         isSymbol: Boolean,
         isShift: Boolean,
-        page: Int? = symbolPage
+        page: Int?
     ) {
         if (DEBUG) {
             Log.i(
@@ -451,7 +460,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         if (isSymbol) mCurrentSymbolsKeyboard = page ?: SYMBOLS_KEYBOARD_1
         this.isSymbols = isSymbol
         this.isShifted = isShift
-        if (mode != 0) this.keyboardMode = mode
+        if (mode != 0) this.currentKeyboardMode = mode
 
         var localImCode: String? = ""
         if (imCode != "wb" && imCode != "hs") {
@@ -582,10 +591,10 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
     }
 
 
-    val isAlphabetMode: Boolean
+    open val isAlphabetMode: Boolean
         get() = isAlphabetKeyboardMode(isChinese, isSymbols, keyboardMode)
 
-    fun toggleShift() {
+    open fun toggleShift() {
         if (DEBUG) Log.i(TAG, "toggleShift() KBMODE mode:" + this.keyboardMode)
         this.isShifted = !this.isShifted
         if (this.isChinese) this.setKeyboardMode(
@@ -603,7 +612,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         }
     }
 
-    fun toggleChinese() {
+    open fun toggleChinese() {
         this.isChinese = !this.isChinese
 
         if (this.isChinese) {
@@ -618,7 +627,7 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         }
     }
 
-    fun toggleSymbols() {
+    open fun toggleSymbols() {
         if (this.isChinese) this.setKeyboardMode(
             ImCode!!,
             0,
@@ -655,11 +664,11 @@ class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: Contex
         )
     }
 
-    fun setIsChinese(value: Boolean) {
+    open fun setIsChinese(value: Boolean) {
         isChinese = value
     }
 
-    fun setIsSymbols(value: Boolean) {
+    open fun setIsSymbols(value: Boolean) {
         isSymbols = value
     }
 

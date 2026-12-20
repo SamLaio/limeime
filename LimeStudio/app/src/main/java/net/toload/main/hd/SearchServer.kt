@@ -65,7 +65,7 @@ import net.toload.main.hd.ui.LIMESettings
  *  * Support for related phrase lookups and Han character conversion.
  * 
  */
-class SearchServer(private val mContext: Context?) {
+open class SearchServer(private val mContext: Context?) {
     private var mLIMEPref: LIMEPreferenceManager? = null
 
     //Jeremy '11,6,6
@@ -99,7 +99,7 @@ class SearchServer(private val mContext: Context?) {
      * @param numberMapping Whether the table supports number mapping.
      * @param symbolMapping Whether the table supports symbol mapping.
      */
-    fun setTableName(table: String, numberMapping: Boolean, symbolMapping: Boolean) {
+    open fun setTableName(table: String, numberMapping: Boolean, symbolMapping: Boolean) {
         if (DEBUG) Log.i(TAG, "SearchService.setTablename()")
         // Validate table name before setting
         if (!isValidTableName(table)) {
@@ -183,7 +183,7 @@ class SearchServer(private val mContext: Context?) {
      * @throws RemoteException if database error occurs
      */
     @Throws(RemoteException::class)
-    fun getRelatedByWord(word: String?, getAllRecords: Boolean): MutableList<Mapping?> {
+    open fun getRelatedByWord(word: String?, getAllRecords: Boolean): MutableList<Mapping?> {
         return dbadapter!!.getRelatedPhrase(word, getAllRecords)
     }
 
@@ -691,7 +691,7 @@ class SearchServer(private val mContext: Context?) {
      */
     @Synchronized
     @Throws(RemoteException::class)
-    fun getMappingByCode(
+    open fun getMappingByCode(
         code: String?,
         softkeyboard: Boolean,
         getAllRecords: Boolean
@@ -1140,7 +1140,7 @@ class SearchServer(private val mContext: Context?) {
      * @param currentCode     The current input buffer.
      * @return The length of the code corresponding to the selection.
      */
-    fun getRealCodeLength(selectedMapping: Mapping, currentCode: String): Int {
+    open fun getRealCodeLength(selectedMapping: Mapping, currentCode: String): Int {
         if (DEBUG) Log.i(TAG, "getRealCodeLength()")
 
         val code = selectedMapping.getCode()
@@ -1768,7 +1768,7 @@ class SearchServer(private val mContext: Context?) {
     }
 
     @get:Throws(RemoteException::class)
-    val keyboardConfigList: MutableList<Keyboard?>?
+    open val keyboardConfigList: MutableList<Keyboard?>?
         /**
          * Retrieves the list of installed keyboards.
          * 
@@ -1783,7 +1783,7 @@ class SearchServer(private val mContext: Context?) {
     fun getKeyboardConfigList(): MutableList<Keyboard?>? = keyboardConfigList
 
     @get:Throws(RemoteException::class)
-    val allImKeyboardConfigList: MutableList<ImConfig?>
+    open val allImKeyboardConfigList: MutableList<ImConfig?>
         /**
          * Retrieves the list of Input Methods (IMs).
          * 
@@ -2137,7 +2137,7 @@ class SearchServer(private val mContext: Context?) {
      * @param configEntry The IM configEntry to filter by, or null/empty for all
      * @return List of Im objects, or empty list if database error
      */
-    fun getImConfigList(code: String?, configEntry: String?): MutableList<ImConfig?> {
+    open fun getImConfigList(code: String?, configEntry: String?): MutableList<ImConfig?> {
         if (dbadapter == null) {
             Log.e(TAG, "getIm(): dbadapter is null")
             return ArrayList<ImConfig?>()
@@ -2174,7 +2174,7 @@ class SearchServer(private val mContext: Context?) {
      * @param imCode The table name to count records in
      * @return The number of records, or 0 if database error
      */
-    fun getImConfig(imCode: String?, field: String?): String {
+    open fun getImConfig(imCode: String?, field: String?): String {
         if (dbadapter == null || imCode == null) {
             Log.e(TAG, "getImConfig(): dbadapter or imCode is null")
             return ""

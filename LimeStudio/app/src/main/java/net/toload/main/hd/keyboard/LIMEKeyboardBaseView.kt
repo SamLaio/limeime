@@ -756,7 +756,7 @@ open class LIMEKeyboardBaseView(context: Context, attrs: AttributeSet?, defStyle
         mKeyRepeatInterval = res.getInteger(R.integer.config_key_repeat_interval)
     }
 
-    fun applyFollowSystemAccentColor(accentColor: Int, darkTheme: Boolean) {
+    open fun applyFollowSystemAccentColor(accentColor: Int, darkTheme: Boolean) {
         if ((accentColor ushr 24) == 0) return
 
         mKeyTextColorPressed = accentColor
@@ -825,7 +825,7 @@ open class LIMEKeyboardBaseView(context: Context, attrs: AttributeSet?, defStyle
         return mKeyboardActionListener
     }
 
-    var keyboard: LIMEBaseKeyboard?
+    open var keyboard: LIMEBaseKeyboard?
         /**
          * Returns the current keyboard being displayed by this view.
          * 
@@ -883,7 +883,7 @@ open class LIMEKeyboardBaseView(context: Context, attrs: AttributeSet?, defStyle
      * @param shifted whether or not to enable the state of the shift key
      * @return true if the shift key state changed, false if there was no change
      */
-    fun setShifted(shifted: Boolean): Boolean {
+    open fun setShifted(shifted: Boolean): Boolean {
         if (mKeyboard != null) {
             if (mKeyboard!!.setShifted(shifted)) {
                 // The whole keyboard probably needs to be redrawn
@@ -1501,7 +1501,7 @@ open class LIMEKeyboardBaseView(context: Context, attrs: AttributeSet?, defStyle
      * 
      * @see .invalidateKey
      */
-    fun invalidateAllKeys() {
+    open fun invalidateAllKeys() {
         mDirtyRect.union(0, 0, getWidth(), getHeight())
         mInvalidatedKey = null
         scheduleBufferDraw()
@@ -1989,7 +1989,7 @@ open class LIMEKeyboardBaseView(context: Context, attrs: AttributeSet?, defStyle
         mKeyboardActionListener!!.swipeDown()
     }
 
-    fun closing() {
+    open fun closing() {
         if (DEBUG) Log.i(TAG, "closing()")
 
         mHandler.cancelAllMessages()

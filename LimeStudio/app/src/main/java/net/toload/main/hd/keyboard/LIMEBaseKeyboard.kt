@@ -107,8 +107,9 @@ open class LIMEBaseKeyboard(
     /**
      * Is the keyboard in the shifted state
      */
-    open var isShifted: Boolean = false
-        protected set
+    private var mShifted = false
+    open val isShifted: Boolean
+        get() = mShifted
 
     /**
      * Key instance for the shift key, if present
@@ -883,8 +884,8 @@ open class LIMEBaseKeyboard(
         if (mShiftKey != null) {
             mShiftKey!!.on = shiftState
         }
-        if (this.isShifted != shiftState) {
-            this.isShifted = shiftState
+        if (mShifted != shiftState) {
+            mShifted = shiftState
             return true
         }
         return false
