@@ -37,15 +37,15 @@ fun String.getBytes(charset: Charset): ByteArray = toByteArray(charset)
 val String?.length: Int
     get() = this!!.length
 
-fun String?.contains(other: CharSequence): Boolean = this!!.contains(other)
+fun String?.contains(other: CharSequence): Boolean = this!!.contains(other, ignoreCase = false)
 
-fun String?.startsWith(prefix: String): Boolean = this!!.startsWith(prefix)
+fun String?.startsWith(prefix: String): Boolean = this!!.startsWith(prefix, ignoreCase = false)
 
-fun String?.endsWith(suffix: String): Boolean = this!!.endsWith(suffix)
+fun String?.endsWith(suffix: String): Boolean = this!!.endsWith(suffix, ignoreCase = false)
 
-fun String?.trim(): String = this!!.trim()
+fun String?.trim(): String = this!!.trim { it <= ' ' }
 
-fun String?.isEmpty(): Boolean = this!!.isEmpty()
+fun String?.isEmpty(): Boolean = this!!.length == 0
 
 fun <T> Collection<T>.size(): Int = size
 

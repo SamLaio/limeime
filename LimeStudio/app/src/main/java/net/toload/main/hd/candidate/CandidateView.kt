@@ -207,8 +207,9 @@ open class CandidateView @Suppress("deprecation") constructor(
 
     private var mPopupCandidateView: CandidateExpandedView? = null
     private var mPopupScrollView: ScrollView? = null
-    var isCandidateExpanded: Boolean = false
-        private set
+    private var candidateExpanded: Boolean = false
+    open val isCandidateExpanded: Boolean
+        get() = candidateExpanded
     private var mLimeToastPopup: PopupWindow? = null
     private var mLimeToastTextView: TextView? = null
     private var mPopupDismissButtonWidth = 0
@@ -229,7 +230,7 @@ open class CandidateView @Suppress("deprecation") constructor(
         R.attr.LIMECandidateView
     )
 
-    fun applyFollowSystemAccentColor(accentColor: Int, darkTheme: Boolean) {
+    open fun applyFollowSystemAccentColor(accentColor: Int, darkTheme: Boolean) {
         if ((accentColor ushr 24) == 0) return
 
         mDrawableSuggestHighlight = createFollowSystemSuggestHighlight(accentColor, darkTheme)
@@ -409,7 +410,7 @@ open class CandidateView @Suppress("deprecation") constructor(
             mCandidatePopupWindow!!.dismiss()
             //resetWidth();
         }
-        this.isCandidateExpanded = false
+        this.candidateExpanded = false
 
         doUpdateUI()
 
@@ -441,7 +442,7 @@ open class CandidateView @Suppress("deprecation") constructor(
         //Jeremy '11,8.27 do vibrate and sound on candidateview expand button pressed.
         if (!this.isCandidateExpanded) mService!!.doVibrateSound(0)
 
-        this.isCandidateExpanded = true
+        this.candidateExpanded = true
         requestLayout()
         doHideComposing()
 
@@ -757,7 +758,7 @@ open class CandidateView @Suppress("deprecation") constructor(
         }
     }
 
-    fun showComposing() {
+    open fun showComposing() {
         if (DEBUG) Log.i(TAG, "showComposing()")
         //jeremy '12,6,3 moved the creation of mComposingTextPopup and mComposingTextView from doUpdateComposing
         //Jeremy '12,4,8 to avoid fc when hard keyboard is engaged and candidateview is not shown
@@ -767,19 +768,19 @@ open class CandidateView @Suppress("deprecation") constructor(
         mHandler.updateComposing(composingShowDelayMs)
     }
 
-    fun hideComposing() {
+    open fun hideComposing() {
         if (DEBUG) Log.i(TAG, "hideComposing()")
         val composingDismissDelayMs = 100 // Delay before dismissing composing text
         mHandler.dismissComposing(composingDismissDelayMs) //Jeremy '12,6,3 the same delay as showComposing to avoid showed after hided
     }
 
-    fun showCandidatePopup() {
+    open fun showCandidatePopup() {
         if (DEBUG) Log.i(TAG, "showCandidatePopup()")
 
         mHandler.showCandidatePopup(0)
     }
 
-    fun hideCandidatePopup() {
+    open fun hideCandidatePopup() {
         if (DEBUG) Log.i(TAG, "hideCandidatePopup()")
 
         mHandler.dismissCandidatePopup(0)
@@ -831,17 +832,17 @@ open class CandidateView @Suppress("deprecation") constructor(
         return DismissGlyphDrawable(mColorNormalText, dpToPx(14))
     }
 
-    fun showLimeToast(text: CharSequence?) {
+    open fun showLimeToast(text: CharSequence?) {
         if (text == null || text.length == 0) return
         mHandler.showLimeToast(text)
     }
 
-    fun showLimeToastUntilNextKey(text: CharSequence?) {
+    open fun showLimeToastUntilNextKey(text: CharSequence?) {
         if (text == null || text.length == 0) return
         mHandler.showLimeToastUntilNextKey(text)
     }
 
-    fun hideLimeToast() {
+    open fun hideLimeToast() {
         mHandler.hideLimeToast()
     }
 
@@ -1221,7 +1222,7 @@ open class CandidateView @Suppress("deprecation") constructor(
      * @param expandUpward true to check space above CandidateView, false to check space below
      * @return true if there's enough room (more than 2 * mHeight)
      */
-    fun hasRoomForExpanding(expandUpward: Boolean): Boolean {
+    open fun hasRoomForExpanding(expandUpward: Boolean): Boolean {
         if (!mCandidatePopupWindow!!.isShowing()) {
             val offsetOnScreen = IntArray(2)
             this.getLocationOnScreen(offsetOnScreen)
@@ -1248,7 +1249,7 @@ open class CandidateView @Suppress("deprecation") constructor(
     /**
      * A connection back to the service to communicate with the text field
      */
-    fun setService(listener: LIMEService?) {
+    open fun setService(listener: LIMEService?) {
         mService = listener
     }
 
@@ -1628,7 +1629,7 @@ open class CandidateView @Suppress("deprecation") constructor(
     }
 
 
-    fun clear() {
+    open fun clear() {
         if (DEBUG) Log.i(TAG, "clear()")
         mDictationState = DictationState.IDLE
         mDictationText = ""
@@ -1988,8 +1989,9 @@ open class CandidateView @Suppress("deprecation") constructor(
         mCandidatePaint.setFakeBoldText(false)
     }
 
-    @JvmOverloads
-    fun takeSelectedSuggestion(vibrateSound: Boolean = false): Boolean {
+    open fun takeSelectedSuggestion(): Boolean = takeSelectedSuggestion(false)
+
+    open fun takeSelectedSuggestion(vibrateSound: Boolean): Boolean {
         if (DEBUG) {
             Log.i(TAG, "takeSelectedSuggestion():mSelectedIndex:" + mSelectedIndex)
         }
