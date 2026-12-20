@@ -168,7 +168,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var mEmojiKeyboardShown = false
     private var mEmojiSourceWasEnglish = true
     private var mEmojiSourceMode = LIMEKeyboardSwitcher.MODE_TEXT
-    private var mEmojiSourceSymbols = false
+    private var mEmojiSourceSymbolPage: Int? = null
     var emojiKeyboardViewForTesting: View? = null
         private set
     private var mEmojiScroll: HorizontalScrollView? = null
@@ -242,6 +242,17 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         private val id = editor.fieldId
         private val name = editor.fieldName
         private val type = editor.inputType
+        val hasFieldIdentity = id > 0 || !name.isNullOrBlank()
+        var session: InputConnection? = null
+            private set
+
+        // 無可靠識別時，只接受返回後第一個工作階段及同一連線的重新啟動。
+        fun bindSession(connection: InputConnection?, restarting: Boolean): Boolean {
+            if (hasFieldIdentity) return true
+            if (session != null) return restarting && session === connection
+            session = connection
+            return connection != null
+        }
 
         fun matches(editor: EditorInfo?): Boolean = editor != null && !app.isNullOrBlank() &&
                 app == editor.packageName && id == editor.fieldId && name == editor.fieldName && type == editor.inputType
@@ -600,6 +611,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             unregisterVoiceInputReceiver()
         }
         if (mKeepassPanel != null) restoreNormalKeyboardView()
+        if (mKeepassTarget?.session != null) clearKeepassSelection()
         super.onFinishInput()
 
         // mFixedCandidateViewOn is always true, so this branch is never executed
@@ -727,8 +739,14 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             hasPhysicalKeyPressed = false
         }
         if (mKeepassPanel != null) restoreNormalKeyboardView()
-        if (mKeepassTarget?.matches(attribute) == false && attribute.packageName != packageName) {
-            clearKeepassSelection()
+        mKeepassTarget?.let { target ->
+            if (target.matches(attribute)) {
+                if ((!restarting || mKeepassSelectionReady) && !target.bindSession(currentInputConnection, restarting)) {
+                    clearKeepassSelection()
+                }
+            } else if (target.session != null || attribute.packageName != packageName) {
+                clearKeepassSelection()
+            }
         }
         initOnStartInput(attribute)
     }
@@ -884,7 +902,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                     mImeOptions,
                     false,
                     true,
-                    false
+                    false,
+                    page = null
                 )
             }
 
@@ -1925,8 +1944,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     /**
      * Helper to send a key down / key up pair to the current editor.
      */
-    private fun keyDownUp(keyEventCode: Int, sendToSelf: Boolean) {
-        val ic = getCurrentInputConnection()
+    @JvmOverloads
+    private fun keyDownUp(keyEventCode: Int, sendToSelf: Boolean, ic: InputConnection? = currentInputConnection) {
 
         val eventTime = SystemClock.uptimeMillis()
         val downEvent = KeyEvent(
@@ -2208,7 +2227,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private fun showEmojiKeyboard() {
         mEmojiSourceWasEnglish = mEnglishOnly
         mEmojiSourceMode = mKeyboardSwitcher?.keyboardMode ?: LIMEKeyboardSwitcher.MODE_TEXT
-        mEmojiSourceSymbols = mKeyboardSwitcher?.isSymbols == true
+        mEmojiSourceSymbolPage = mKeyboardSwitcher?.symbolPage
         mEmojiKeyboardShown = true
         mEmojiCategoryIndex = 0
         mEmojiSearchFocused = false
@@ -2411,7 +2430,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                 getNumberFieldKeyboardMode(isKeepassImeEnabled())
             else -> mEmojiSourceMode
         }
-        mKeyboardSwitcher?.setKeyboardMode(activeIM, mode, mImeOptions, !mEnglishOnly, mEmojiSourceSymbols, false)
+        mKeyboardSwitcher?.setKeyboardMode(activeIM, mode, mImeOptions, !mEnglishOnly, mEmojiSourceSymbolPage != null, false, mEmojiSourceSymbolPage)
     }
 
     private fun renderEmojiContent(query: String?) {
@@ -4037,6 +4056,12 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             handleKeepassLocked(KeepassAutofillLock.lockReasonAuto)
             return
         }
+        // 選取結果可能在原欄位恢復後才送達。
+        if (!target.bindSession(currentInputConnection, restarting = true)) {
+            clearKeepassSelection()
+            restoreNormalKeyboardView()
+            return
+        }
         showKeepassFieldPanel()
     }
 
@@ -4141,7 +4166,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         }
         controls.forEach { (label, onClick) ->
             row.addView(
-                createKeepassControlButton(label, onClick),
+                createKeepassControlButton(label) { if (panel === mKeepassPanel) onClick() },
                 LinearLayout.LayoutParams(0, keepassKeyboardButtonHeight(), 1f).apply {
                     setMargins(dp(4f), dp(3f), dp(4f), dp(3f))
                 }
@@ -4203,23 +4228,21 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             showLimeToast(getString(R.string.keepass_keyboard_locked))
             return
         }
-        if (!mKeepassSelectionReady || !isKeepassImeEnabled() || mKeepassTarget?.matches(currentInputEditorInfo) != true) {
+        val target = mKeepassTarget
+        val ic = currentInputConnection
+        if (!mKeepassSelectionReady || !isKeepassImeEnabled() || target == null ||
+            !target.matches(currentInputEditorInfo) || (!target.hasFieldIdentity && (ic == null || target.session !== ic))) {
             clearKeepassSelection()
             restoreNormalKeyboardView()
             return
         }
-        if (commitTextAndAdvance(value)) {
+        if (ic != null && ic.commitText(value, 1) && ic === currentInputConnection &&
+            target === mKeepassTarget && target.matches(currentInputEditorInfo)) {
+            keyDownUp(KeyEvent.KEYCODE_TAB, false, ic)
             showLimeToast(getString(R.string.keepass_entry_committed, label))
         } else {
             showLimeToast(getString(R.string.keepass_entry_commit_failed))
         }
-    }
-
-    private fun commitTextAndAdvance(value: String): Boolean {
-        val ic = currentInputConnection ?: return false
-        if (!ic.commitText(value, 1) || ic !== currentInputConnection) return false
-        sendTabKey()
-        return true
     }
 
     private fun sendTabKey() {
@@ -5040,7 +5063,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         if (ic != null) ic.finishComposingText()
     }
 
-    fun showLimeToast(text: CharSequence?) {
+    open fun showLimeToast(text: CharSequence?) {
         if (text == null || text.length == 0) return
         try {
             if (Looper.myLooper() != null) {
