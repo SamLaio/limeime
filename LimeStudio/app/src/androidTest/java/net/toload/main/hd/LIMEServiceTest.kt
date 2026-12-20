@@ -4731,7 +4731,7 @@ open class LIMEServiceTest {
             start(fieldInfo(id))
             if (!resultFirst) result(true)
             confirmationButton()
-            messages.clear()
+            assertTrue(messages.isEmpty())
             LIMEService::class.java.getDeclaredMethod("commitKeepassField", String::class.java, String::class.java)
                 .apply { isAccessible = true }.invoke(this, getString(R.string.keepass_entry_password), "123")
             verify(other, never()).commitText(any(CharSequence::class.java), anyInt())
@@ -4746,6 +4746,59 @@ open class LIMEServiceTest {
 
     @Test
     fun anonymousReturnBeforeResultRequiresConfirmation() = checkAnonymousReturn(resultFirst = false)
+
+    @Test
+    fun pendingAnonymousRotationStillRequiresConfirmation() = withSelectionService {
+        val ic = connection!!
+        returnFromSelector(fieldInfo(-1))
+        val oldPanel = panel
+        val oldConfirm = confirmationButton()
+        val oldLock = buttons().single { it.text == getString(R.string.keepass_keyboard_lock) }
+        onConfigurationChanged(Configuration(resources.configuration).apply {
+            orientation = Configuration.ORIENTATION_LANDSCAPE
+        })
+        assertNotSame(oldPanel, panel)
+        oldConfirm.performClick()
+        oldLock.performClick()
+        assertTrue(KeepassAutofillLock.isUnlocked(this))
+        confirmationButton()
+        buttons().single { it.text == getString(R.string.keepass_keyboard_lock) }.performClick()
+        assertFalse(KeepassAutofillLock.isUnlocked(this))
+        assertCleared()
+        // 旋轉時 clearComposing 會用空字串清除組字。
+        verify(ic, never()).commitText(argThat<CharSequence> { it.isNotEmpty() }, anyInt())
+        verify(ic, never()).sendKeyEvent(any(KeyEvent::class.java))
+        assertTrue(messages.isEmpty())
+    }
+
+    private fun checkManualLockAfterChange(change: SelectionService.() -> Unit) = withSelectionService {
+        val first = connection!!
+        select(fieldInfo(0))
+        val activePanel = panel
+        change()
+        assertSame(activePanel, panel)
+        assertTrue(KeepassAutofillLock.isUnlocked(this))
+        buttons().single { it.text == getString(R.string.keepass_keyboard_lock) }.performClick()
+        assertFalse(KeepassAutofillLock.isUnlocked(this))
+        assertFalse(PreferenceManager.getDefaultSharedPreferences(this).contains("keepass_autofill_unlocked_at"))
+        assertNull(activePanel.parent)
+        assertCleared()
+        for (ic in listOf(first, connection!!)) {
+            verify(ic, never()).commitText(any(CharSequence::class.java), anyInt())
+            verify(ic, never()).sendKeyEvent(any(KeyEvent::class.java))
+        }
+        assertTrue(messages.isEmpty())
+    }
+
+    @Test
+    fun manualLockAfterAnonymousConnectionChange() = checkManualLockAfterChange {
+        connection = mock(InputConnection::class.java)
+    }
+
+    @Test
+    fun manualLockAfterAnonymousEditorChange() = checkManualLockAfterChange {
+        editor.hintText = "別欄"
+    }
 
     @Test
     fun anonymousEditorFeatureMismatchClearsSelection() = withSelectionService {
@@ -4796,11 +4849,15 @@ open class LIMEServiceTest {
     fun confirmedAnonymousConnectionChangeBlocksTab() = withSelectionService {
         val first = connection!!
         val second = mock(InputConnection::class.java)
-        select(fieldInfo(0))
-        connection = second
-        buttons().single { it.text == getString(R.string.keepass_keyboard_next_field) }.performClick()
-        assertCleared()
-        connection = first
+        for (key in listOf(R.string.keepass_keyboard_next_field, R.string.keepass_keyboard_backspace,
+            R.string.keepass_keyboard_enter)) {
+            select(fieldInfo(0))
+            connection = second
+            buttons().single { it.text == getString(key) }.performClick()
+            assertCleared()
+            connection = first
+        }
+        verify(second, never()).deleteSurroundingText(anyInt(), anyInt())
         val password = select(fieldInfo(0))
         `when`(first.commitText("123", 1)).thenAnswer { connection = second; true }
         password.performClick()
