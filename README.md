@@ -10,8 +10,8 @@ Lime-Sam 版本以 Android 21 至 36 相容性、輸入法核心穩定性、內�
 
 ### 最新版本
 
-- 版本：v0.8
-- APK：[release.apk](https://github.com/SamLaio/limeime/releases/download/v0.8/release.apk)
+- 版本：v0.9
+- APK：[release.apk](https://github.com/SamLaio/limeime/releases/download/v0.9/release.apk)
 
 ## 版本與相容性
 
@@ -30,7 +30,7 @@ Lime-Sam 版本以 Android 21 至 36 相容性、輸入法核心穩定性、內�
 - 支援 Lime-Sam 鍵盤內建語音輸入；若未授權麥克風，仍可改用系統或 Google 語音輸入。
 - 設定頁已改為新版導覽、資料庫管理流程與深色模式設計系統，並集中管理主要界面文字資源。
 - KeePass 已接入設定頁、鍵盤流程、Autofill 與 Android Credential Provider；支援本機檔案、WebDAV、FTP、KDBX 開啟/瀏覽/新增/刪除、差分同步、本機 KDBX 暫存與加密 entry cache。
-- 啟用 KeePass 後，在英數鍵盤與三頁符號鍵盤上，長按空白鍵即可從輸入法選單開啟 KeePass。沒有空白鍵的數字與電話鍵盤提供專用 KeePass 按鈕。數字與電話鍵盤可直接輸入 +、. 和 /。搜尋並選取項目後，可用下方鍵盤式按鈕輸入使用者名稱、密碼、網址、備註，以及持卡人、號碼、過期、CVV 等指定卡片欄位；卡片欄位不參與搜尋。若無法辨識回填欄位，請先確認游標位置，再點選「確認目前欄位」。
+- 啟用 KeePass 後，在英數鍵盤與三頁符號鍵盤上，長按空白鍵即可從輸入法選單開啟 KeePass。在沒有空白鍵的數字與電話鍵盤上，點選底列 0 左側的鎖頭即可開啟 KeePass。數字與電話鍵盤可直接輸入 +、. 和 /。搜尋並選取項目後，可用下方鍵盤式按鈕輸入使用者名稱、密碼、網址、備註，以及持卡人、號碼、過期、CVV 等指定卡片欄位；卡片欄位不參與搜尋。若無法辨識回填欄位，請先確認游標位置，再點選「確認目前欄位」。
 - 使用實體鍵盤輸入時，可依設定自動隱藏軟鍵盤，點選候選列的鍵盤按鈕即可恢復。
 - 密碼欄位會停用文字預測與自動完成。
 - 英文鍵盤支援雙擊 Shift 鎖定大寫，再次單擊 Shift 可解除鎖定。
@@ -94,7 +94,7 @@ entry cache 內的密碼與指定卡片欄位會以資料庫密碼、金鑰或�
 
 - 裝置品牌與型號（例如：Samsung Galaxy S23）
 - Android 版本與 API 等級（例如：Android 14 / API 34）
-- App 版本（例如：v0.8）
+- App 版本（例如：v0.9）
 - 安裝來源（GitHub Release 或歷史版本 APK）
 - 問題發生步驟與預期結果
 - 實際結果與錯誤訊息（若有）

@@ -5086,7 +5086,7 @@ open class LIMEServiceTest {
                         if (numeric) {
                             assertEquals(LIMEService.getNumberFieldKeyboardMode(enabled != false), switcher.keyboardMode)
                             assertEquals(enabled != false, -106 in codes())
-                            val required = if (enabled != false) "0123456789+-./()*#" else "0123456789+-/()*#"
+                            val required = if (enabled != false) "0123456789+-./*#" else "0123456789+-/()*#"
                             val keys = codes()
                             assertTrue(required.all { it.code in keys })
                             if (type == EditorInfo.TYPE_CLASS_PHONE) {
