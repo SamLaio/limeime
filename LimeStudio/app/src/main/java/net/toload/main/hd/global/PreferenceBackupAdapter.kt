@@ -32,6 +32,7 @@ object PreferenceBackupAdapter {
         add("auto_chinese_symbol", Type.BOOLEAN)
         add("candidate_switch", Type.BOOLEAN)
         add("persistent_language_mode", Type.BOOLEAN)
+        add("long_press_edit_shortcuts", Type.BOOLEAN)
         add("enable_emoji_position", Type.INTEGER_AS_STRING)
         add("similiar_list", Type.INTEGER_AS_STRING)
         add("han_convert_option", Type.INTEGER_AS_STRING)

@@ -276,7 +276,7 @@
 
     <!-- String formatting templates -->
     <string name="download_button_with_count">%1$s (%2$s)</string>
-    <string name="app_display_version">v0.2</string>
+    <string name="app_display_version">v%1$s</string>
     <string name="source_version_value">v6.1.18</string>
     <string name="version_format">v%1$s - %2$d</string>
     <string name="related_word_format">%1$s%2$s</string>
@@ -356,6 +356,8 @@
     <string name="enable_emoji_position_dialog_title">設定顯示位置</string>
     <string name="persistent_language_mode">記憶中英模式</string>
     <string name="persistent_language_mode_summary">下次切換前保持中英模式</string>
+    <string name="long_press_edit_shortcuts">長按字母鍵編輯文字</string>
+    <string name="long_press_edit_shortcuts_summary">長按 A 全選、C 複製、V 貼上</string>
     <string name="number_row_in_english">數字列英文鍵盤</string>
     <string name="number_row_in_english_summary">在英文鍵盤顯示數字列(5列鍵盤)</string>
     <string name="disable_software_keyboard">關閉軟體鍵盤顯示</string>

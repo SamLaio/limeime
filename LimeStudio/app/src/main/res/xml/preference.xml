@@ -130,6 +130,11 @@
             android:key="persistent_language_mode"
             android:summary="@string/persistent_language_mode_summary"
             android:title="@string/persistent_language_mode" />
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="long_press_edit_shortcuts"
+            android:summary="@string/long_press_edit_shortcuts_summary"
+            android:title="@string/long_press_edit_shortcuts" />
         <ListPreference
             android:defaultValue="5"
             android:dialogTitle="@string/enable_emoji_position_dialog_title"

@@ -499,6 +499,7 @@ open class IntegrationTestBackupRestore {
             assertEquals("Manifest must contain exactly the full Android PREFS_TABLE set seeded by this test", expected.size, values.length)
             assertManifestValues(values, expected)
             seedPrefs(prefs, mutatedAndroidPrefsTableFixture())
+            assertEquals(false, prefs.all["long_press_edit_shortcuts"])
             setupController.performRestore(backupUri)
             assertStoredValues(prefs, expected)
         } finally {
@@ -562,6 +563,7 @@ open class IntegrationTestBackupRestore {
         values.put("auto_chinese_symbol", true)
         values.put("candidate_switch", true)
         values.put("persistent_language_mode", true)
+        values.put("long_press_edit_shortcuts", true)
         values.put("enable_emoji_position", 3)
         values.put("similiar_list", 30)
         values.put("han_convert_option", 2)
@@ -605,7 +607,7 @@ open class IntegrationTestBackupRestore {
         for (key in ArrayList(values.keys)) {
             var value: Any = values.get(key)!!
             if ((value is Boolean)) {
-                values.put(key, (value as Boolean))
+                values[key] = !value
             } else {
                 if ((value is Int)) {
                     values.put(key, 0)
@@ -633,7 +635,7 @@ open class IntegrationTestBackupRestore {
     private fun restorePrefs(prefs: SharedPreferences, snapshot: MutableMap<String, Any?>) {
         var editor: SharedPreferences.Editor = prefs.edit()
         for (key in fullAndroidPrefsTableFixture().keys) {
-            if (snapshot.containsKey(key)) {
+            if (!snapshot.containsKey(key)) {
                 editor.remove(key)
                 continue
             }
@@ -688,7 +690,7 @@ open class IntegrationTestBackupRestore {
             var key: String = entry.getKey()
             var expectedValue: Any? = entry.getValue()
             if ((expectedValue is Boolean)) {
-                assertEquals((key + " should restore as a boolean"), expectedValue, prefs.getBoolean(key, (expectedValue as Boolean)))
+                assertEquals("$key 應還原為布林值", expectedValue, prefs.getBoolean(key, !expectedValue))
             } else {
                 if ((expectedValue is Int)) {
                     assertEquals((key + " should restore as Android string-backed integer"), java.lang.String.valueOf(expectedValue), prefs.getString(key, null))
@@ -777,7 +779,8 @@ open class IntegrationTestBackupRestore {
                 var entry: ZipEntry = zipFile.getEntry("preferences/lime_prefs.json")
                 assertNotNull("Full backup should contain preferences/lime_prefs.json", entry)
                 zipFile.getInputStream(entry).use { input ->
-                        var data: ByteArray = ByteArray((entry.getSize() as Int))
+                        assertTrue("偏好設定清單長度超出範圍", entry.size in 1L..1_048_576L)
+                        val data = ByteArray(entry.size.toInt())
                         var offset: Int = 0
                         while ((offset < data.length)) {
                             var read: Int = input.read(data, offset, (data.length - offset))

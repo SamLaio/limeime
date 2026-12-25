@@ -140,6 +140,8 @@ open class LIMEKeyboardBaseView(context: Context, attrs: AttributeSet?, defStyle
          */
         fun moveCaretBy(steps: Int)
 
+        fun onLongPressEditShortcut(primaryCode: Int): Boolean = false
+
         /**
          * Called when the user quickly moves the finger from right to
          * left.

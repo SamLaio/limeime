@@ -4,14 +4,14 @@
 
 LIME 是一套以繁體中文輸入為核心的 Android 輸入法專案，採用 GPL 授權並持續開源維護。
 
-Lime-sam-unkeepass 版本以 Android 21 至 36 相容性、輸入法核心穩定性、內建語音輸入、Emoji 候選與資料庫管理流程為主要維護重點。
+Lime-sam-unkeepass 版本以 Android API 21 至 36 相容性、輸入法核心穩定性、內建語音輸入、Emoji 候選與資料庫管理流程為主要維護重點。
 
 ## 下載
 
 ### 最新版本
 
-- 版本：v0.7
-- APK：[release_remove-keepass.apk](https://github.com/SamLaio/limeime/releases/download/v0.7/release_remove-keepass.apk)
+- 版本：v0.10
+- APK：[release_remove-keepass.apk](https://github.com/SamLaio/limeime/releases/download/v0.10/release_remove-keepass.apk)
 
 ## 版本與相容性
 
@@ -47,9 +47,21 @@ LIME 僅請求以下必要權限，不要求帳號存取或個人資料，不收
 
 ## 重要使用說明
 
-### 按鍵震動（Android 13 及以上）
+### 長按字母鍵編輯文字
 
-Android 13 起，震動強度由系統統一控制，LIME 已於 Android 13 及以上版本移除震動強度設定。
+在「喜好設定」→「輸入法行為」開啟「長按字母鍵編輯文字」。此功能預設關閉，開啟後短按仍會輸入字母，長按則執行下列動作，大小寫皆可。
+
+| 長按 | 動作 |
+| --- | --- |
+| A | 全選目前欄位的文字（Ctrl+A） |
+| C | 複製選取的文字（Ctrl+C） |
+| V | 在游標位置貼上，或取代選取的文字（Ctrl+V） |
+
+若要恢復原本的長按操作，請關閉此開關。部分 App 或密碼欄位會限制複製或貼上。
+
+### 按鍵震動（Android 12 及以上）
+
+Android 12 起，震動強度由系統統一控制，LIME 已於 Android 12 及以上版本移除震動強度設定。
 
 按鍵震動無效時，請同時確認：
 - **步驟一**：至手機系統設定開啟觸覺回饋開關，並調高震動強度
@@ -57,7 +69,7 @@ Android 13 起，震動強度由系統統一控制，LIME 已於 Android 13 及�
   - Samsung：設定 → 聲音和震動 → 震動強度 → 觸覺回饋
   - 小米：設定 → 聲音與震動 → 震動強度 → 觸控操作
   - OPPO：設定 → 聲音與震動 → 震動強度 → 觸控回饋
-- **步驟二**：至 LIME 設定開啟「按鍵震動」選項
+- **步驟二**：至 「喜好設定」的「鍵盤回饋」開啟「打字震動」
 
 ### 雲端備份與還原
 
@@ -86,7 +98,7 @@ Lime-sam-unkeepass 鍵盤可直接使用內建語音輸入。第一次使用時�
 
 - 裝置品牌與型號（例如：Samsung Galaxy S23）
 - Android 版本與 API 等級（例如：Android 14 / API 34）
-- App 版本（例如：v0.7）
+- App 版本（例如：v0.10）
 - 安裝來源（GitHub Release 或歷史版本 APK）
 - 問題發生步驟與預期結果
 - 實際結果與錯誤訊息（若有）

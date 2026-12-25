@@ -5877,6 +5877,44 @@ open class LIMEServiceTest {
         }
     }
     @Test
+    fun longPressEditShortcutsFollowPreferenceAndConsumeOnlyACV() = withTestIme {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        val key = "long_press_edit_shortcuts"
+        val original = prefs.all[key] as Boolean?
+        try {
+            prefs.edit().remove(key).apply()
+            assertFalse(onLongPressEditShortcut('a'.code))
+            prefs.edit().putBoolean(key, true).apply()
+            assertFalse(onLongPressEditShortcut('x'.code))
+            set("mEmojiKeyboardShown", true)
+            assertFalse(onLongPressEditShortcut('v'.code))
+            set("mEmojiKeyboardShown", false)
+
+            val composing = field<StringBuilder>("mComposing")
+            composing.append("abc")
+            val order = inOrder(connection)
+            for (letter in "aAcCvV") {
+                assertTrue(onLongPressEditShortcut(letter.code))
+                val action = when (letter.lowercaseChar()) {
+                    'a' -> android.R.id.selectAll
+                    'c' -> android.R.id.copy
+                    else -> android.R.id.paste
+                }
+                order.verify(connection).performContextMenuAction(action)
+            }
+            assertTrue(composing.isEmpty())
+            prefs.edit().putBoolean(key, false).apply()
+            assertFalse(onLongPressEditShortcut('c'.code))
+            verify(connection, times(6)).performContextMenuAction(anyInt())
+            verify(connection, never()).commitText(any(), anyInt())
+            verify(connection, never()).sendKeyEvent(any())
+        } finally {
+            if (original == null) prefs.edit().remove(key).apply()
+            else prefs.edit().putBoolean(key, original).apply()
+        }
+    }
+
+    @Test
     fun test_5_13_1_7_MoveCaretByDispatchesDpadOnlyWhenNotComposing() {
         open class TestableLIMEService(private var inputConnection: InputConnection?) : LIMEService() {
             override fun getCurrentInputConnection(): InputConnection {

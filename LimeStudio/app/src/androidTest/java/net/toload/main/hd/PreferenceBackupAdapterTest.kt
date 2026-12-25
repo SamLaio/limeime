@@ -139,6 +139,7 @@ open class PreferenceBackupAdapterTest {
         values.put("auto_chinese_symbol", true)
         values.put("candidate_switch", true)
         values.put("persistent_language_mode", true)
+        values.put("long_press_edit_shortcuts", true)
         values.put("enable_emoji_position", 3)
         values.put("similiar_list", 30)
         values.put("han_convert_option", 2)

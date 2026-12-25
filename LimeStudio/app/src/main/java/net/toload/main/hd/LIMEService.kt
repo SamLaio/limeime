@@ -5491,6 +5491,26 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         handleBackspace()
     }
 
+    override fun onLongPressEditShortcut(primaryCode: Int): Boolean {
+        val action = when (primaryCode) {
+            'a'.code, 'A'.code -> android.R.id.selectAll
+            'c'.code, 'C'.code -> android.R.id.copy
+            'v'.code, 'V'.code -> android.R.id.paste
+            else -> return false
+        }
+        if (mEmojiKeyboardShown || mLIMEPref?.getParameterBoolean("long_press_edit_shortcuts", false) != true) {
+            return false
+        }
+
+        val ic = currentInputConnection ?: return true
+        queryThread?.interrupt()
+        if (!tempEnglishWord.isNullOrEmpty()) resetTempEnglishWord()
+        finishComposing()
+        ic.performContextMenuAction(action)
+        // 編輯器不支援動作時也要吃掉長按，避免放開後輸入字母。
+        return true
+    }
+
     override fun moveCaretBy(steps: Int) {
         if (steps == 0 || mComposing == null || mComposing!!.length > 0) {
             return

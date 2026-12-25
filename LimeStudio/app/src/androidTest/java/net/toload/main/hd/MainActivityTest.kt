@@ -1,6 +1,7 @@
 package net.toload.main.hd
 
 import android.content.Context
+import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -42,6 +43,18 @@ open class MainActivityTest {
         assertSame("ShareManager should be singleton", shareMgr1, shareMgr2)
         assertSame("NavigationManager should be singleton", navMgr1, navMgr2)
     })
+        }
+    }
+    @Test
+    fun setupShowsInstalledVersionName() {
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        ActivityScenario.launch(LIMESettings::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.navigateToFragment(0)
+                activity.supportFragmentManager.executePendingTransactions()
+                val label = requireNotNull(activity.findViewById<TextView>(R.id.txtAppVersion))
+                assertEquals("v$version", label.text.toString())
+            }
         }
     }
     @Test
