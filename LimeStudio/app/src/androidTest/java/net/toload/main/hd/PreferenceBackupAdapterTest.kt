@@ -51,8 +51,18 @@ open class PreferenceBackupAdapterTest {
     }
     @Test
     fun restoreManifestConvertsCanonicalTypesToAndroidStorage() {
-        var values: JSONObject = JSONObject()
-        var manifest: JSONObject = JSONObject()
+        val values = JSONObject()
+            .put("keyboard_theme", 4)
+            .put("keyboard_size", "1")
+            .put("show_arrow_key", 2)
+            .put("vibrate_level", 80)
+            .put("han_convert_option", 2)
+            .put("custom_im_reverselookup", "dayi")
+            .put("auto_commit", 3)
+            .put("smart_chinese_input", false)
+            .put("physical_keyboard_sort", true)
+            .put("unknown_pref", "ignored")
+        val manifest = JSONObject().put("schema", 1).put("sourcePlatform", "ios").put("preferences", values)
         assertTrue(PreferenceBackupAdapter.restoreManifest(context, manifest))
         assertEquals("4", prefs.getString("keyboard_theme", null))
         assertEquals("1", prefs.getString("keyboard_size", null))
@@ -67,8 +77,12 @@ open class PreferenceBackupAdapterTest {
     }
     @Test
     fun restoreIosStyleManifestOnAndroid() {
-        var values: JSONObject = JSONObject()
-        var manifest: JSONObject = JSONObject()
+        val values = JSONObject()
+            .put("keyboard_theme", 4)
+            .put("keyboard_size", "1")
+            .put("smart_chinese_input", false)
+            .put("ios_only_future_key", "ignored")
+        val manifest = JSONObject().put("schema", 1).put("sourcePlatform", "ios").put("preferences", values)
         assertTrue(PreferenceBackupAdapter.restoreManifest(context, manifest))
         assertEquals("4", prefs.getString("keyboard_theme", null))
         assertEquals("1", prefs.getString("keyboard_size", null))
@@ -83,7 +97,7 @@ open class PreferenceBackupAdapterTest {
             values.put(entry.getKey(), entry.getValue())
         }
         values.put("unknown_pref", "ignored")
-        var manifest: JSONObject = JSONObject()
+        val manifest = JSONObject().put("schema", 1).put("sourcePlatform", "ios").put("preferences", values)
         assertTrue(PreferenceBackupAdapter.restoreManifest(context, manifest))
         for (entry in expected.entries) {
             assertStoredValue(entry.getKey(), entry.getValue())
@@ -92,12 +106,14 @@ open class PreferenceBackupAdapterTest {
     }
     @Test
     fun restoreManifestIgnoresWrongTypesAndInvalidSchema() {
-        var values: JSONObject = JSONObject()
-        var manifest: JSONObject = JSONObject()
+        val values = JSONObject()
+            .put("keyboard_theme", "not-an-integer")
+            .put("smart_chinese_input", "not-a-boolean")
+        val manifest = JSONObject().put("schema", 1).put("sourcePlatform", "ios").put("preferences", values)
         assertTrue(PreferenceBackupAdapter.restoreManifest(context, manifest))
         assertFalse(prefs.contains("keyboard_theme"))
         assertFalse(prefs.contains("smart_chinese_input"))
-        var invalidSchema: JSONObject = JSONObject()
+        val invalidSchema = JSONObject().put("schema", 99).put("preferences", JSONObject().put("keyboard_theme", 4))
         assertFalse(PreferenceBackupAdapter.restoreManifest(context, invalidSchema))
         assertFalse(prefs.contains("keyboard_theme"))
     }

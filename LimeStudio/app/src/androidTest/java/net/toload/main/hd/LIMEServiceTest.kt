@@ -7287,11 +7287,23 @@ open class LIMEServiceTest {
 
         }
     }
+    // API 29 上為整個 View 產生 Mockito 代理會耗盡記憶體，只記錄查詢端送出的候選內容。
+    private class RecordingCandidateView(context: Context) : CandidateView(context, null) {
+        val calls = mutableListOf<Pair<Boolean, String>>()
+
+        override fun setSuggestions(suggestions: MutableList<Mapping?>?, showNumber: Boolean, displaySelkey: String) {
+            mSuggestions = suggestions
+            calls.add(showNumber to displaySelkey)
+        }
+
+        override fun setComposingText(composingText: String) = Unit
+    }
+
     @Test
     fun test_5_23_19_UpdateCandidatesWithMocks() = withTestIme {
         val search = field<SearchServer>("SearchSrv")
         search.setTableName("cj", true, true)
-        val candidate = createMockCandidateView()
+        val candidate = RecordingCandidateView(this)
         set("mCandidateView", candidate)
         set("mComposing", StringBuilder("test"))
         set("mPredicting", true)
@@ -7305,7 +7317,8 @@ open class LIMEServiceTest {
             updateCandidates(false)
             awaitQuery()
             assertEquals(expected, field<List<Mapping?>>("mCandidateList").map { it?.getWord() })
-            verify(candidate).setSuggestions(any(), eq(false), anyString())
+            assertFalse(candidate.calls.single().first)
+            assertEquals(expected, candidate.mSuggestions!!.map { it?.getWord() })
         } finally {
             prefs.edit().putString("enable_emoji_position", position).apply()
         }
@@ -7316,7 +7329,7 @@ open class LIMEServiceTest {
         val related = createPlainCandidate("test", "相關")
         `when`(search.getRelatedByWord("測試", true)).thenReturn(mutableListOf(related))
         set("SearchSrv", search)
-        val candidate = createMockCandidateView()
+        val candidate = RecordingCandidateView(this)
         set("mCandidateView", candidate)
         set("committedCandidate", createCandidate("test", "測試"))
         hasMappingList = true
@@ -7324,7 +7337,8 @@ open class LIMEServiceTest {
         awaitQuery()
         verify(search).getRelatedByWord("測試", true)
         assertEquals(listOf(related), field<List<Mapping?>>("mCandidateList"))
-        verify(candidate).setSuggestions(any(), eq(false), eq("1234567890") ?: "1234567890")
+        assertEquals(false to "1234567890", candidate.calls.single())
+        assertEquals(listOf(related), candidate.mSuggestions)
     }
     @Test
     fun test_5_23_21_ShowIMPickerWithMocks() = withDialogIme {

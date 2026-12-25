@@ -42,10 +42,10 @@ class CandidateExpandedView : CandidateView {
     private var mTouchY = OUT_OF_BOUNDS
     private var mSelRow = 0
     private var mSelCol = 0
-    private val mExpandedWordX = Array(MAX_SUGGESTIONS) { IntArray(MAX_SUGGESTIONS) }
-    private val mExpandedWordWidth = Array(MAX_SUGGESTIONS) { IntArray(MAX_SUGGESTIONS) }
-    private val mRowSize = IntArray(MAX_SUGGESTIONS)
-    private val mRowStartingIndex = IntArray(MAX_SUGGESTIONS)
+    private val mExpandedWordX = IntArray(CandidateView.MAX_SUGGESTIONS)
+    private val mExpandedWordWidth = IntArray(CandidateView.MAX_SUGGESTIONS)
+    private val mRowSize = IntArray(CandidateView.MAX_SUGGESTIONS + 1)
+    private val mRowStartingIndex = IntArray(CandidateView.MAX_SUGGESTIONS + 1)
     private var mRows = 0
     private var mExpandedHeight: Int
     private var mTotalHeight = 0
@@ -87,13 +87,14 @@ class CandidateExpandedView : CandidateView {
         val selKeyPaint = mSelKeyPaint
 
         if (mExpandedTouchX != OUT_OF_BOUNDS && mTouchY != OUT_OF_BOUNDS) {
-            mSelRow = mTouchY / rowHeight
-
-            for (i in 0 until mRowSize[mSelRow]) {
-                if (mExpandedTouchX >= mExpandedWordX[mSelRow][i] &&
-                    mExpandedTouchX < mExpandedWordX[mSelRow][i] + mExpandedWordWidth[mSelRow][i]
+            val row = mTouchY / rowHeight
+            if (row in 0 until mRows) for (i in 0 until mRowSize[row]) {
+                val index = mRowStartingIndex[row] + i
+                if (mExpandedTouchX >= mExpandedWordX[index] &&
+                    mExpandedTouchX < mExpandedWordX[index] + mExpandedWordWidth[index]
                 ) {
-                    mSelectedIndex = mRowStartingIndex[mSelRow] + i
+                    mSelRow = row
+                    mSelectedIndex = index
                     mSelCol = i
                     break
                 }
@@ -108,10 +109,10 @@ class CandidateExpandedView : CandidateView {
 
         try {
             if (mSelectedIndex >= 0) {
-                canvas.translate(mExpandedWordX[mSelRow][mSelCol].toFloat(), (mSelRow * rowHeight).toFloat())
-                mDrawableSuggestHighlight!!.setBounds(0, bgPadding.top, mExpandedWordWidth[mSelRow][mSelCol], rowHeight)
+                canvas.translate(mExpandedWordX[mSelectedIndex].toFloat(), (mSelRow * rowHeight).toFloat())
+                mDrawableSuggestHighlight!!.setBounds(0, bgPadding.top, mExpandedWordWidth[mSelectedIndex], rowHeight)
                 mDrawableSuggestHighlight!!.draw(canvas)
-                canvas.translate(-mExpandedWordX[mSelRow][mSelCol].toFloat(), -(mSelRow * rowHeight).toFloat())
+                canvas.translate(-mExpandedWordX[mSelectedIndex].toFloat(), -(mSelRow * rowHeight).toFloat())
             }
         } catch (e: ArrayIndexOutOfBoundsException) {
             Log.e(TAG, "Error in candidate expanded view", e)
@@ -119,12 +120,12 @@ class CandidateExpandedView : CandidateView {
 
         try {
             var y = rowBaseline(rowHeight, mCandidatePaint.textSize, mCandidatePaint.ascent())
-            var index = 0
             for (i in 0 until mRows) {
                 if (i != 0) y += rowHeight
 
                 for (j in 0 until mRowSize[i]) {
-                    if (suggestions.isEmpty() || suggestions.getOrNull(index) == null) {
+                    val index = mRowStartingIndex[i] + j
+                    if (suggestions.getOrNull(index) == null) {
                         continue
                     }
                     val mapping = suggestions[index]
@@ -149,13 +150,13 @@ class CandidateExpandedView : CandidateView {
                         }
                     }
                     if (mapping?.isEmojiRecord() == true) {
-                        canvas.drawText(suggestion, (mExpandedWordX[i][j] + X_GAP).toFloat(), Math.round(y * 0.95f).toFloat(), candidateEmojiPaint)
+                        canvas.drawText(suggestion, (mExpandedWordX[index] + X_GAP).toFloat(), Math.round(y * 0.95f).toFloat(), candidateEmojiPaint)
                     } else {
-                        canvas.drawText(suggestion, (mExpandedWordX[i][j] + X_GAP).toFloat(), y.toFloat(), candidatePaint)
+                        canvas.drawText(suggestion, (mExpandedWordX[index] + X_GAP).toFloat(), y.toFloat(), candidatePaint)
                     }
 
                     candidatePaint.color = mColorSpacer
-                    val lineX = mExpandedWordX[i][j] + mExpandedWordWidth[i][j] + 0.5f
+                    val lineX = mExpandedWordX[index] + mExpandedWordWidth[index] + 0.5f
                     canvas.drawLine(
                         lineX,
                         bgPadding.top + rowLineTop(i, rowHeight, mVerticalPadding),
@@ -164,7 +165,6 @@ class CandidateExpandedView : CandidateView {
                         candidatePaint
                     )
                     candidatePaint.isFakeBoldText = false
-                    index++
                 }
             }
         } catch (e: Exception) {
@@ -207,8 +207,8 @@ class CandidateExpandedView : CandidateView {
                 x = rowStartX(row, dismissWidth)
             }
 
-            mExpandedWordX[row][indexInRow] = x
-            mExpandedWordWidth[row][indexInRow] = wordWidth
+            mExpandedWordX[i] = x
+            mExpandedWordWidth[i] = wordWidth
             x += wordWidth
 
             if (i == count - 1) {
@@ -217,16 +217,20 @@ class CandidateExpandedView : CandidateView {
             indexInRow++
         }
         mRows = row + 1
+        if (mSelectedIndex >= 0) {
+            mSelRow = (0 until mRows).last { mRowStartingIndex[it] <= mSelectedIndex }
+            mSelCol = mSelectedIndex - mRowStartingIndex[mSelRow]
+        }
         mTotalHeight = rowHeight(mExpandedHeight, mVerticalPadding) * mRows
     }
 
     fun setSuggestions(suggestions: List<Mapping?>?) {
         if (DEBUG && suggestions != null) Log.i(TAG, "setSuggestions(), suggestions.size()=" + suggestions.size)
         val parentCandidate = mCollapsedCandidateView
-        if (parentCandidate != null && parentCandidate.mSuggestions != null) {
-            mExpandedSuggestions = parentCandidate.mSuggestions
-            mCount = parentCandidate.mCount
-            mSelectedIndex = parentCandidate.mSelectedIndex
+        if (parentCandidate != null && suggestions != null) {
+            mExpandedSuggestions = suggestions
+            mCount = suggestions.size.coerceAtMost(CandidateView.MAX_SUGGESTIONS)
+            mSelectedIndex = parentCandidate.mSelectedIndex.takeIf { it in 0 until mCount } ?: -1
             mExpandedTouchX = OUT_OF_BOUNDS
             mTouchY = OUT_OF_BOUNDS
             if (mSelectedIndex == -1) {
@@ -285,8 +289,8 @@ class CandidateExpandedView : CandidateView {
         val scrollView = mParentScrollView ?: return
         val selY = row * (mExpandedHeight + mVerticalPadding)
         val scrollY = scrollView.scrollY
-        val scrollHeight = scrollView.height
-        if (selY < scrollY || selY > scrollY + scrollHeight) {
+        val scrollHeight = scrollView.height - scrollView.paddingBottom
+        if (selY < scrollY || selY + mExpandedHeight > scrollY + scrollHeight) {
             scrollView.scrollTo(0, row * (mExpandedHeight + mVerticalPadding))
         }
     }
@@ -358,7 +362,6 @@ class CandidateExpandedView : CandidateView {
     companion object {
         private const val DEBUG = false
         private const val TAG = "CandidateExpandedView"
-        private const val MAX_SUGGESTIONS = 200
 
         @JvmStatic
         fun rowHeight(contentHeight: Int, verticalPadding: Int): Int = contentHeight + verticalPadding

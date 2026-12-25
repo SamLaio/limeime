@@ -39,40 +39,9 @@ open class DBServerTest {
         if ((sharedDbServer == null)) {
             sharedDbServer = DBServer.getInstance(appContext)!!
         }
-        var stillOnHold: Boolean = false
-        run {
-            var i: Int = 0
-            while ((i < 100)) {
-                if (sharedDbServer!!.isDatabseOnHold()) {
-                    break
-                }
-                stillOnHold = true
-                if ((i < 99)) {
-                    try {
-                        Thread.sleep(100)
-                    } catch (e: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        break
-                    }
-                }
-                i++
-            }
-        }
-        if ((stillOnHold && sharedDbServer!!.isDatabseOnHold())) {
-            Log.w(TAG, "Database still on hold after waiting, forcing release to prevent test failure")
-            try {
-                var datasourceField: java.lang.reflect.Field = DBServer::class.java.getDeclaredField("datasource")
-                datasourceField.setAccessible(true)
-                var datasource: net.toload.main.hd.limedb.LimeDB = (datasourceField.get(sharedDbServer) as net.toload.main.hd.limedb.LimeDB)
-                if ((datasource != null)) {
-                    datasource.openDBConnection(true)
-                    Log.i(TAG, "Successfully forced database release in setUp")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error forcing database release in setUp", e)
-            }
-        }
+        assertFalse("前一次資料庫作業未結束", ensureDatabaseReady(checkNotNull(sharedDbServer)))
     }
+
     @After
     fun tearDown() {
         if (((sharedDbServer != null) && sharedDbServer!!.isDatabseOnHold())) {
@@ -117,27 +86,13 @@ open class DBServerTest {
         }
     }
     private fun ensureDatabaseReady(dbServer: DBServer): Boolean {
-        run {
-            var i: Int = 0
-            while ((i < 100)) {
-                if (dbServer.isDatabseOnHold()) {
-                    return true
-                }
-                if ((i < 99)) {
-                    try {
-                        Thread.sleep(100)
-                    } catch (e: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                        Log.e(TAG, "Thread interrupted while waiting for database", e)
-                        return false
-                    }
-                }
-                i++
-            }
+        repeat(100) {
+            if (!dbServer.isDatabseOnHold()) return false
+            Thread.sleep(100)
         }
-        Log.e(TAG, (("ERROR: Database is still on hold after waiting 10 seconds. " + "This indicates a stuck operation from a previous test. ") + "Test may hang or fail."))
-        return false
+        return dbServer.isDatabseOnHold()
     }
+
     @Test
     fun testDBServerSetImConfigPersistsMetadata() {
         var suffix: String = java.lang.String.valueOf(System.currentTimeMillis())
@@ -276,71 +231,36 @@ open class DBServerTest {
     }
     @Test(timeout = 15000)
     fun testDBServerImportMapping() {
-        var appContext: Context = InstrumentationRegistry.getInstrumentation().getTargetContext()
-        var dbServer: DBServer = DBServer.getInstance(appContext)!!
-        if (ensureDatabaseReady(dbServer)) {
-            fail((("ERROR: Database is still on hold after waiting 10 seconds. " + "Cannot proceed with test - previous operation may be stuck. ") + "Test will fail to prevent timeout."))
-        }
-        var tempZip: File? = null
-        var tempDb: File? = null
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = LimeDB(context)
+        val table = "imtable10"
+        check(db.countRecords(table, null, null) == 0)
+        check(db.countRecords("im", "code=?", arrayOf(table)) == 0)
+        val tempDb = File.createTempFile("mapping-", ".db", context.cacheDir)
+        val zip = File.createTempFile("mapping-", ".zip", context.cacheDir)
         try {
-            var limeDB: net.toload.main.hd.limedb.LimeDB = net.toload.main.hd.limedb.LimeDB(appContext)
-            if (limeDB.openDBConnection(false)) {
-                fail("ERROR: Cannot initialize database connection. Database may be on hold.")
+            val entries = listOf("測試一", "測試二", "測試三")
+            entries.forEachIndexed { index, word ->
+                db.addOrUpdateMappingRecord(table, "test$index", word, index + 1)
             }
-            var tableName: String = "custom"
-            limeDB.addOrUpdateMappingRecord(tableName, "test1", "æ¸¬è©¦1", 10)
-            limeDB.addOrUpdateMappingRecord(tableName, "test2", "æ¸¬è©¦2", 20)
-            limeDB.addOrUpdateMappingRecord(tableName, "test3", "æ¸¬è©¦3", 30)
-            var originalCount: Int = limeDB.countRecords(tableName, null, null)
-            assertTrue("Should have at least 3 records before backup", (originalCount >= 3))
-            var cacheDir: File = appContext.getExternalCacheDir()!!
-            if ((cacheDir == null)) {
-                cacheDir = appContext.getCacheDir()
+            assertEquals(entries.size, db.countRecords(table, null, null))
+            LIMEUtilities.copyRAWFile(context.resources.openRawResource(R.raw.blank), tempDb)
+            db.prepareBackup(tempDb, arrayListOf(table), false)
+            assertTrue(tempDb.length() > 0)
+            LIMEUtilities.zip(zip.absolutePath, tempDb.absolutePath, true)
+            assertTrue(zip.length() > 0)
+            db.clearTable(table)
+            assertEquals(0, db.countRecords(table, null, null))
+            DBServer.getInstance(context).importZippedDb(zip, table)
+            assertEquals(entries.size, db.countRecords(table, null, null))
+            entries.forEachIndexed { index, word ->
+                assertEquals(1, db.countRecords(table, "code=? AND word=? AND score=?",
+                    arrayOf("test$index", word, (index + 1).toString())))
             }
-            tempDb = File(cacheDir, (("test_import_mapping_" + System.currentTimeMillis()) + ".db"))
-            if ((tempDb.exists() && tempDb.delete())) {
-                Log.w(TAG, ("Failed to delete existing backup file: " + tempDb.getAbsolutePath()))
-            }
-            LIMEUtilities.copyRAWFile(appContext.getResources().openRawResource(net.toload.main.hd.R.raw.blank), tempDb)
-            var tableNames: MutableList<String?> = ArrayList()
-            tableNames.add(tableName)
-            limeDB.prepareBackup(tempDb, tableNames, false)
-            if (tempDb.exists()) {
-                fail(("ERROR: prepareBackup failed - backup file was not created: " + tempDb.getAbsolutePath()))
-            }
-            tempZip = File(cacheDir, (("test_import_mapping_" + System.currentTimeMillis()) + ".zip"))
-            if ((tempZip.exists() && tempZip.delete())) {
-                Log.w(TAG, ("Failed to delete existing zip file: " + tempZip.getAbsolutePath()))
-            }
-            LIMEUtilities.zip(tempZip.getAbsolutePath(), tempDb.getAbsolutePath(), true)
-            if (tempZip.exists()) {
-                fail(("ERROR: zip failed - zip file was not created: " + tempZip.getAbsolutePath()))
-            }
-            limeDB.clearTable(tableName)
-            var countAfterDelete: Int = limeDB.countRecords(tableName, null, null)
-            assertEquals("Table should be empty after deleteAll", 0, countAfterDelete)
-            dbServer.importZippedDb(tempZip, tableName)
-            var countAfterImport: Int = limeDB.countRecords(tableName, null, null)
-            if ((countAfterImport != originalCount)) {
-                Log.e(TAG, ((("ERROR: Record count mismatch - original: " + originalCount) + ", after import: ") + countAfterImport))
-                fail(((("ERROR: Record count should match after import. Expected: " + originalCount) + ", Actual: ") + countAfterImport))
-            }
-            assertEquals("Record count should match original count after import", originalCount, countAfterImport)
-        } catch (e: Exception) {
-            Log.e(TAG, ("ERROR: testDBServerImportMapping failed: " + e.getMessage()), e)
-            fail(("ERROR: importMapping test failed with exception: " + e.getMessage()))
         } finally {
-            if (((tempZip != null) && tempZip.exists())) {
-                if (tempZip.delete()) {
-                    Log.w(TAG, ("Failed to delete zip file after test: " + tempZip.getAbsolutePath()))
-                }
-            }
-            if (((tempDb != null) && tempDb.exists())) {
-                if (tempDb.delete()) {
-                    Log.w(TAG, ("Failed to delete database file after test: " + tempDb.getAbsolutePath()))
-                }
-            }
+            db.clearTable(table)
+            tempDb.delete()
+            zip.delete()
         }
     }
     @Test
@@ -682,7 +602,7 @@ open class DBServerTest {
             fail("ERROR: Database is still on hold after waiting 10 seconds.")
         }
         var journalFile: File = appContext.getDatabasePath(LIME.DATABASE_JOURNAL)
-        if ((journalFile.exists() && journalFile.delete())) {
+        if (journalFile.exists() && !journalFile.delete()) {
             fail("Could not delete transient rollback journal before backup test")
         }
         var backupFile: File = File(appContext.getCacheDir(), (("test_backup_without_journal_" + System.currentTimeMillis()) + ".zip"))

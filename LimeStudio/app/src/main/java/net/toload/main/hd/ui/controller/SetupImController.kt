@@ -157,10 +157,7 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
     }
 
     fun clearTable(tableName: String, backupUserRecords: Boolean) {
-        if (backupUserRecords) {
-            searchServer.backupUserRecords(tableName)
-        }
-        searchServer.clearTable(tableName)
+        searchServer.removeTable(tableName, backupUserRecords)
         refreshSetupImButtonStates()
     }
 
@@ -173,11 +170,12 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
     @Throws(Exception::class)
     fun performBackup(uri: Uri?) {
         try {
-            showProgress(settingsView, "Backing up database...")
+            showProgress(settingsView, context.getString(R.string.setup_im_backup_message))
             dbServer.backupDatabase(uri)
             hideProgress(settingsView)
         } catch (e: Exception) {
-            handleError(settingsView, "Failed to backup database", e)
+            hideProgress(settingsView)
+            handleError(settingsView, context.getString(R.string.l3_initial_backup_error), e)
             throw e
         }
     }
@@ -191,15 +189,14 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
     @Throws(Exception::class)
     fun performRestore(uri: Uri?) {
         try {
-            showProgress(settingsView, "Restoring database...")
+            showProgress(settingsView, context.getString(R.string.l3_initial_restore_start))
             dbServer.restoreDatabase(uri)
             hideProgress(settingsView)
 
             // Refresh the menu and UI after restore
             refreshNavigationMenu()
-            refreshSetupImButtonStates()
         } catch (e: Exception) {
-            handleError(settingsView, "Failed to restore database", e)
+            handleError(settingsView, context.getString(R.string.l3_initial_restore_error), e)
             hideProgress(settingsView)
             throw e
         }
@@ -220,138 +217,56 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
      *  * Delegates to DBServer.importDbRelated() 
      * 
      */
-    fun importDbDefaultRelated() {
+    fun importDbDefaultRelated(): Boolean {
         try {
             showProgress(
                 settingsView,
                 context!!.getString(R.string.setup_im_import_related_default)
             )
 
-            val limeDbPath = File(context.getCacheDir(), LIME.DATABASE_NAME)
-            // Copy zipped database file from raw resources
-            LIMEUtilities.copyRAWFile(
-                context.getResources().openRawResource(R.raw.lime),
-                limeDbPath
-            )
-            if (limeDbPath.exists()) {
-                dbServer.importDbRelated(limeDbPath)
-                limeDbPath.deleteOnExit()
-            } else {
-                handleError(settingsView, context.getString(R.string.error_import_db), null)
+            val copy = File.createTempFile("related-", ".db", context.cacheDir)
+            try {
+                context.resources.openRawResource(R.raw.lime).use { input ->
+                    copy.outputStream().use { input.copyTo(it) }
+                }
+                dbServer.importDbRelated(copy)
+            } finally {
+                copy.delete()
             }
             refreshNavigationMenu()
-            hideProgress(settingsView)
+            return true
         } catch (e: Exception) {
+            handleError(settingsView, context.getString(R.string.error_import_db), e)
+            return false
+        } finally {
             hideProgress(settingsView)
-            handleError(settingsView, context!!.getString(R.string.error_import_db), e)
         }
     }
 
-    /**
-     * Imports a compressed related database file (.limedb).
-     * 
-     * 
-     * This method delegates to DBServer.importZippedDbRelated() which handles
-     * the unzip operation and database import. File operations are centralized
-     * in DBServer to maintain architecture compliance.
-     * 
-     * @param unit The compressed related database file (.limedb) to import
-     */
-    fun importZippedDbRelated(unit: File?) {
+    fun importZippedDbRelated(unit: File?): Boolean =
+        importZippedDb(unit, LIME.DB_TABLE_RELATED, true)
+
+    fun importZippedDb(fileToImport: File?, tableName: String, restoreUserRecords: Boolean): Boolean {
+        val related = tableName == LIME.DB_TABLE_RELATED
+        if (!related && !isValidTableName(tableName)) {
+            handleError(settingsView, context.getString(R.string.error_table_name) + ": " + tableName, null)
+            return false
+        }
         try {
-            showProgress(settingsView, context!!.getString(R.string.setup_im_import_related))
-
-            dbServer.importZippedDbRelated(unit)
-
+            showProgress(settingsView, context.getString(
+                if (related) R.string.setup_im_import_related else R.string.setup_im_dialog_import_confirm_title
+            ))
+            if (related) dbServer.importZippedDbRelated(fileToImport)
+            else dbServer.importZippedDb(fileToImport, tableName, restoreUserRecords)
+            searchServer.resetCache()
             refreshNavigationMenu()
-
-            hideProgress(settingsView)
-            showToast(
-                settingsView,
-                context.getString(R.string.setup_im_import_complete),
-                Toast.LENGTH_LONG
-            )
+            showToast(settingsView, context.getString(R.string.setup_im_import_complete), Toast.LENGTH_SHORT)
+            return true
         } catch (e: Exception) {
+            handleError(settingsView, context.getString(R.string.error_import_db), e)
+            return false
+        } finally {
             hideProgress(settingsView)
-            handleError(settingsView, context!!.getString(R.string.error_import_db), e)
-        }
-    }
-
-
-    fun importZippedDb(fileToImport: File?, tableName: String, restoreUserRecords: Boolean) {
-        if ("related" == tableName) {
-            try {
-                showProgress(settingsView, context!!.getString(R.string.setup_im_import_related))
-                dbServer.importZippedDbRelated(fileToImport)
-                searchServer.resetCache()
-                showToast(
-                    settingsView,
-                    context.getString(R.string.setup_im_import_complete),
-                    Toast.LENGTH_SHORT
-                )
-            } catch (e: Exception) {
-                handleError(settingsView, context!!.getString(R.string.error_import_db), e)
-            } finally {
-                hideProgress(settingsView)
-            }
-        } else {
-            if (!isValidTableName(tableName)) {
-                hideProgress(settingsView)
-                handleError(
-                    settingsView,
-                    context!!.getString(R.string.error_table_name) + ": " + tableName,
-                    null
-                )
-                return
-            }
-            try {
-                showProgress(
-                    settingsView,
-                    context!!.getString(R.string.setup_im_dialog_import_confirm_title)
-                )
-                if (restoreUserRecords && countRecords(tableName) > 0) {
-                    try {
-                        searchServer.backupUserRecords(tableName)
-                    } catch (e: Exception) {
-                        handleError(
-                            settingsView,
-                            context.getString(R.string.error_backup_user_records),
-                            e
-                        )
-                    }
-                }
-                dbServer.importZippedDb(fileToImport, tableName)
-                searchServer.resetCache()
-                if (restoreUserRecords) {
-                    try {
-                        if (searchServer.checkBackupTable(tableName)) {
-                            searchServer.restoreUserRecords(tableName)
-                        }
-                    } catch (e: Exception) {
-                        handleError(
-                            settingsView,
-                            context.getString(R.string.error_backup_user_records),
-                            e
-                        )
-                    }
-                }
-            } catch (e: Exception) {
-                handleError(
-                    settingsView,
-                    context!!.getString(R.string.error_import_db) + e.message,
-                    e
-                )
-            } finally {
-                hideProgress(settingsView)
-                showToast(
-                    settingsView,
-                    context!!.getString(R.string.setup_im_import_complete),
-                    Toast.LENGTH_SHORT
-                )
-                searchServer.resetCache()
-                refreshNavigationMenu()
-                refreshSetupImButtonStates()
-            }
         }
     }
 
@@ -401,13 +316,19 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
 
                     val minFileSizeBytes = 100000
                     if (tempfile == null || tempfile.length() < minFileSizeBytes) {
+                        tempfile?.delete()
                         hideProgress(settingsView)
                         handleError(settingsView, context.getString(R.string.error_import_db), null)
                         return@Runnable
                     }
 
-                    importZippedDb(tempfile, tableName, restoreLearning)
-                    if (onSuccess != null) mainHandler.post(onSuccess)
+                    try {
+                        if (importZippedDb(tempfile, tableName, restoreLearning) && onSuccess != null) {
+                            mainHandler.post(onSuccess)
+                        }
+                    } finally {
+                        tempfile.delete()
+                    }
                 } catch (e: Exception) {
                     hideProgress(settingsView)
                     handleError(settingsView, context.getString(R.string.error_import_db), e)
@@ -418,13 +339,14 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
         }
     }
 
-    fun restoredToDefault() {
+    fun restoredToDefault(): Boolean {
         try {
             searchServer.restoredToDefault()
-            showToast(settingsView, "Settings reset to defaults", Toast.LENGTH_SHORT)
             refreshNavigationMenu()
+            return true
         } catch (e: Exception) {
-            handleError(settingsView, "Failed to reset settings", e)
+            handleError(settingsView, context.getString(R.string.l3_initial_restore_error), e)
+            return false
         }
     }
 
@@ -615,9 +537,10 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
     @JvmOverloads
     fun importTxtTable(
         file: File, tableName: String, restoreUserRecords: Boolean,
-        onSuccess: Runnable? = null
+        onSuccess: Runnable? = null, deleteCopy: Boolean = false
     ) {
         if (!searchServer.isValidTableName(tableName)) {
+            if (deleteCopy) file.delete()
             handleError(
                 settingsView,
                 context!!.getString(R.string.error_table_name) + ": " + tableName,
@@ -628,18 +551,8 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
 
         try {
             showProgress(settingsView, context!!.getString(R.string.setup_im_import_standard))
-            try {
-                searchServer.backupUserRecords(tableName)
-            } catch (e: Exception) {
-                handleError(
-                    settingsView,
-                    context.getString(R.string.error_backup_user_records),
-                    e
-                )
-            }
-
             dbServer.importTxtTable(
-                file.getAbsolutePath(),
+                file,
                 tableName,
                 object : LIMEProgressListener() {
                     public override fun onProgress(
@@ -661,6 +574,7 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
                     }
 
                     public override fun onError(code: Int, source: String?) {
+                        if (deleteCopy) file.delete()
                         hideProgress(settingsView)
                         if (source != null && !source.isEmpty()) {
                             handleError(settingsView, source, null)
@@ -672,32 +586,21 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
                         status: String?,
                         code: Int
                     ) {
-                        if (success) searchServer.resetCache()
-
-                        updateProgress(
-                            settingsView,
-                            100,
-                            context.getString(R.string.setup_im_import_complete)
-                        )
-                        hideProgress(settingsView)
-
-                        if (restoreUserRecords && success) {
-                            if (searchServer.checkBackupTable(tableName)) {
-                                showProgress(
-                                    settingsView,
-                                    context.getString(R.string.setup_im_restore_learning_data)
-                                )
-                                searchServer.restoreUserRecords(tableName)
-                                hideProgress(settingsView)
-                            }
+                        if (!success) {
+                            onError(code, context.getString(R.string.error_import_db))
+                            return
                         }
-                        refreshSetupImButtonStates()
+                        if (deleteCopy) file.delete()
+                        searchServer.resetCache()
+                        hideProgress(settingsView)
                         refreshNavigationMenu()
-                        if (success && onSuccess != null) mainHandler.post(onSuccess)
+                        if (onSuccess != null) mainHandler.post(onSuccess)
                     }
-                })
+                }, restoreUserRecords)
         } catch (e: Exception) {
-            handleError(settingsView, context!!.getString(R.string.error_import_db), e)
+            if (deleteCopy) file.delete()
+            hideProgress(settingsView)
+            handleError(settingsView, context.getString(R.string.error_import_db), e)
         }
     }
 

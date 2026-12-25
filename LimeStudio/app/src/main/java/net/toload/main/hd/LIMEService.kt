@@ -148,6 +148,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var mCompletions: Array<CompletionInfo?>? = null
 
     private var mComposing: StringBuilder? = StringBuilder()
+    private data class InputField(val app: String?, val id: Int, val name: String?, val type: Int)
+    private var lastInputField: InputField? = null
 
     private var mPredictionOn = false
     @Volatile private var mPasswordField = false
@@ -210,7 +212,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var committedCandidate: Mapping? = null //Jeremy '12,5,7 renamed from tempMatched
 
     private var tempEnglishWord: StringBuffer? = null
-    private var tempEnglishList: MutableList<Mapping?>? = null
+    @Volatile private var tempEnglishList: MutableList<Mapping?>? = null
 
     private var hasPhysicalKeyPressed = false
     private var preservePhysicalComposingOnNextInputView = false
@@ -226,7 +228,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
     //private String mWordSeparators;
     //private String misMatched;  //Removed by Jeremy '13,1,10
-    private var mCandidateList: LinkedList<Mapping?>? = null //Jeremy '12,5,7 renamed from templist
+    @Volatile private var mCandidateList: LinkedList<Mapping?>? = null //Jeremy '12,5,7 renamed from templist
 
     private var mVibrator: Vibrator? = null
     private var mAudioManager: AudioManager? = null
@@ -454,6 +456,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         }
 
         val oldContainer = mCandidateInInputView
+        lastInputField = null
         mKeyboardSwitcher?.resetKeyboards(true)
         super.onConfigurationChanged(conf)
         // 系統未重建輸入畫面時，才補上新容器及目前欄位的鍵盤。
@@ -545,16 +548,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         // if (!mFixedCandidateViewOn && mInputView != null) {
         //     mInputView.closing();
         // }
-        try {
-            if (!LDComposingBuffer.isEmpty()) { // Force interrupt the LD process
-                LDComposingBuffer = ""
-                SearchSrv!!.addLDPhrase(null, true)
-            }
-            // Jeremy '11,8,1 do postfinishinput in searchSrv (learn userdic and LDPhrase).
-            SearchSrv!!.postFinishInput()
-        } catch (e: RemoteException) {
-            Log.e(TAG, "Error in postFinishInput", e)
-        }
+        lastInputField = null
+        finishLearning()
         // Clear current composing text and candidates.
         //Jeremy '12,5,21
         finishComposing()
@@ -574,6 +569,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
      */
     private fun finishComposing() {
         if (DEBUG) Log.i(TAG, "finishComposing()")
+        endInterruptedPhrase()
         //Jeremy '11,8,14
         if (mComposing != null && mComposing!!.length > 0) mComposing!!.setLength(0)
 
@@ -594,6 +590,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
      */
     private fun clearComposing(forceClearComposing: Boolean) {
         if (DEBUG) Log.i(TAG, "clearComposing()")
+        endInterruptedPhrase()
 
         //Log.i(TAG, "===========> clear composing");
         try {
@@ -665,12 +662,13 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             preservePhysicalComposingOnNextInputView = false
             hasPhysicalKeyPressed = false
         }
-        initOnStartInput(attribute)
+        if (!keepsComposing(attribute, restarting)) startField(attribute, restarting)
     }
 
     override fun onStartInputView(attribute: EditorInfo, restarting: Boolean) {
         if (DEBUG) Log.i(TAG, "onStartInputView()")
         super.onStartInputView(attribute, restarting)
+        if (keepsComposing(attribute, restarting)) return
         resetEmojiKeyboardState()
 
         // Ensure InputView container is visible
@@ -685,7 +683,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         val savedHasPhysicalKeyPressed =
             hasPhysicalKeyPressed && preservePhysicalComposingOnNextInputView
 
-        initOnStartInput(attribute)
+        startField(attribute, restarting)
 
         // Restore composing text if it was set by a physical key press before InputView was shown
         if (!mPasswordField && savedComposing != null && savedHasPhysicalKeyPressed) {
@@ -731,6 +729,33 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
         // Issue #46: Tint nav bar to match active keyboard theme (re-apply in case theme changed)
         applyNavigationBarTheme()
+    }
+
+    private fun keepsComposing(info: EditorInfo, restarting: Boolean): Boolean {
+        val previous = lastInputField
+        val field = InputField(info.packageName, info.fieldId, info.fieldName, info.inputType)
+        lastInputField = field
+        if (!restarting || previous != field || !mPredictionOn || mPasswordField || mEnglishOnly ||
+            mEmojiKeyboardShown || hasPhysicalKeyPressed || mIsVoiceInputActive || mPendingVoiceText != null ||
+            mComposing.isNullOrEmpty()
+        ) return false
+
+        // 部分 App 每次按鍵都會重啟輸入。只有原欄位與游標前的內容都相符時才接續組字。
+        val keys = mComposing.toString()
+        val end = info.initialSelEnd
+        if (end < keys.length || info.initialSelStart != end) return false
+        val connection = currentInputConnection ?: return false
+        if (connection.getTextBeforeCursor(keys.length, 0)?.toString() != keys) return false
+        return connection.setComposingRegion(end - keys.length, end)
+    }
+
+    private fun startField(attribute: EditorInfo, restarting: Boolean) {
+        val showSymbols = restarting && !mEnglishOnly && hasChineseSymbolCandidatesShown
+        hasChineseSymbolCandidatesShown = false
+        queryThread?.interrupt()
+        committedCandidate = null
+        initOnStartInput(attribute)
+        if (showSymbols && !mEnglishOnly && mLIMEPref!!.getAutoChineseSymbol()) updateChineseSymbol()
     }
 
     /**
@@ -782,7 +807,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             mKeyboardSwitcher!!.setActivatedIMList(activatedIMList, activatedIMShortNameList)
         }
         val variation = attribute.inputType and EditorInfo.TYPE_MASK_VARIATION
-        mPasswordField = when (attribute.inputType and EditorInfo.TYPE_MASK_CLASS) {
+        val inputClass = effectiveInputClass(attribute.inputType)
+        mPasswordField = when (inputClass) {
             EditorInfo.TYPE_CLASS_NUMBER -> variation == EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD
             EditorInfo.TYPE_CLASS_TEXT -> variation == EditorInfo.TYPE_TEXT_VARIATION_PASSWORD ||
                     variation == EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
@@ -800,7 +826,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         tempEnglishList = LinkedList<Mapping?>()
 
 
-        when (attribute.inputType and EditorInfo.TYPE_MASK_CLASS) {
+        when (inputClass) {
             EditorInfo.TYPE_CLASS_NUMBER, EditorInfo.TYPE_CLASS_PHONE -> {
                 mEnglishOnly = true
                 mKeyboardSwitcher!!.setKeyboardMode(
@@ -875,14 +901,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                         false,
                         false
                     )
-                }
-                if (!mPasswordField && mPersistentLanguageMode) mEnglishOnly =
-                    mLIMEPref!!.getLanguageMode() //Jeremy '12,4,30 restore lanaguage mode from preference.
-
-
-                if (mPasswordField || (mPersistentLanguageMode && mEnglishOnly)) {
-                    mPredictionOn = !mPasswordField
-                    //onIM = false; //Jeremy '12,4,29 use mEnglishOnly instead of onIM
+                } else if (mPersistentLanguageMode && mLIMEPref!!.getLanguageMode()) {
+                    mEnglishOnly = true
                     mKeyboardSwitcher!!.setKeyboardMode(
                         activeIM, LIMEKeyboardSwitcher.MODE_TEXT,
                         mImeOptions, false, false, false
@@ -1634,25 +1654,32 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
      */
     private fun commitTyped(ic: InputConnection?) {
         if (DEBUG) Log.i(TAG, "commitTyped()")
-        if (selectedCandidate == null) return
+        val picked = selectedCandidate ?: return
+        // 快速按下空白鍵時，候選列可能還停在前一次輸入。
+        val candidate = if (!mEnglishOnly && picked.isComposingCodeRecord() && !mComposing.isNullOrEmpty()
+            && mComposing.toString() != picked.getWord()
+        ) {
+            Mapping(picked).apply {
+                setCode(mComposing.toString())
+                setWord(mComposing.toString())
+            }
+        } else picked
         try {
             if ((mComposing!!.length > 0 //denotes composing just finished
-                        || !selectedCandidate!!.isComposingCodeRecord()) // commit selected candidate if it is not the composing text. '15,6,4 Jeremy  (like related phrase or English suggestions)
-                && !(LIMEUtilities.isUnicodeSurrogate(selectedCandidate!!.getWord())
-                        && selectedCandidate!!.isEmojiRecord())
+                        || !candidate.isComposingCodeRecord()) // commit selected candidate if it is not the composing text. '15,6,4 Jeremy  (like related phrase or English suggestions)
+                && !(LIMEUtilities.isUnicodeSurrogate(candidate.getWord())
+                        && candidate.isEmojiRecord())
             ) {   //emoji surrogate path bypasses related-phrase flow; CJK Ext-B (non-emoji surrogate) must use main flow for #62
 
-                if (!mEnglishOnly || !selectedCandidate!!.isComposingCodeRecord() || !selectedCandidate!!.isEnglishSuggestionRecord()) { //Jeremy '12,4,29 use mEnglishOnly instead of onIM
-                    if (selectedCandidate != null && selectedCandidate!!.getWord() != null && !selectedCandidate!!.getWord()!!
-                            .isEmpty()
-                    ) {
+                if (!mEnglishOnly || !candidate.isComposingCodeRecord() || !candidate.isEnglishSuggestionRecord()) { //Jeremy '12,4,29 use mEnglishOnly instead of onIM
+                    if (!candidate.getWord().isNullOrEmpty()) {
                         val firstMatchedLength = 1
 
                         //                        if (selectedCandidate.getCode() == null
 //                                || selectedCandidate.getCode().isEmpty()) {
 //                            firstMatchedLength = 1;
 //                        }
-                        val wordToCommit = selectedCandidate!!.getWord()
+                        val wordToCommit = candidate.getWord()
 
                         //                        if (selectedCandidate != null
 //                                && selectedCandidate.getCode() != null
@@ -1682,34 +1709,29 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                                 firstMatchedLength
                             )
                         }
-                        if (selectedCandidate!!.isEmojiRecord() && SearchSrv != null) {
+                        if (candidate.isEmojiRecord() && SearchSrv != null) {
                             SearchSrv!!.recordEmojiUsage(wordToCommit)
                             mEmojiCategoryPages = null
                         }
 
-                        val committedCandidate = selectedCandidate ?: return
-
                         // Art '30,Sep,2011 when show related then clear composing
-                        if (currentSoftKeyboard!!.contains("wb") || committedCandidate.isEmojiRecord() || committedCandidate.isChinesePunctuationSymbolRecord()) {
+                        if (currentSoftKeyboard!!.contains("wb") || candidate.isEmojiRecord() || candidate.isChinesePunctuationSymbolRecord()) {
                             clearComposing(true)
                         }
 
 
                         // Jeremy '11,7,28 for continuous typing (LD)
                         // Jeremy '12,6,2 get real committed code length from searchserver
-                        var composingNotFinish = false
                         //Jeremy '15,6,2 retrieve real code length with selectedCandidate using exact code match stack in search server
                         val committedCodeLength =
-                            SearchSrv!!.getRealCodeLength(committedCandidate, mComposing.toString())
+                            SearchSrv!!.getRealCodeLength(candidate, mComposing.toString())
 
                         if (DEBUG) Log.i(
                             TAG,
                             "commitTyped(): committedCodeLength = " + committedCodeLength
                         )
 
-                        if (mComposing!!.length > committedCandidate.getCode()!!.length) {
-                            composingNotFinish = true
-                        }
+                        val composingNotFinish = hasRemainder(mComposing!!, committedCodeLength)
 
                         var shouldUpdateCandidates = false
                         if (composingNotFinish) {
@@ -1719,17 +1741,17 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                                 if (DEBUG) Log.i(
                                     TAG,
                                     "commitTyped():starting LD process, LDBuffer=" + LDComposingBuffer +
-                                            ". just committed code= '" + selectedCandidate!!.getCode() + "'"
+                                            ". just committed code= '" + candidate.getCode() + "'"
                                 )
-                                SearchSrv!!.addLDPhrase(selectedCandidate, false)
+                                SearchSrv!!.addLDPhrase(candidate, false)
                             } else {
                                 //Continuous LD process
                                 if (DEBUG) Log.i(
                                     TAG,
                                     "commitTyped():Continuous LD process, LDBuffer='" + LDComposingBuffer +
-                                            "'. just committed code=" + selectedCandidate!!.getCode()
+                                            "'. just committed code=" + candidate.getCode()
                                 )
-                                SearchSrv!!.addLDPhrase(selectedCandidate, false)
+                                SearchSrv!!.addLDPhrase(candidate, false)
                             }
                             mComposing = mComposing!!.delete(0, committedCodeLength)
                             if (DEBUG) Log.i(
@@ -1758,16 +1780,16 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                                 if (DEBUG) Log.i(
                                     TAG,
                                     "commitTyped():Ending LD process, LDBuffer=" + LDComposingBuffer +
-                                            ". just committed code=" + selectedCandidate!!.getCode()
+                                            ". just committed code=" + candidate.getCode()
                                 )
                                 LDComposingBuffer = ""
-                                SearchSrv!!.addLDPhrase(selectedCandidate, true)
+                                SearchSrv!!.addLDPhrase(candidate, true)
                             } else {
                                 //LD process interrupted.
                                 if (DEBUG) Log.i(
                                     TAG,
                                     "commitTyped():LD process interrupted, LDBuffer=" + LDComposingBuffer +
-                                            ". just committed code=" + selectedCandidate!!.getCode()
+                                            ". just committed code=" + candidate.getCode()
                                 )
                                 LDComposingBuffer = ""
                                 SearchSrv!!.addLDPhrase(null, true)
@@ -1778,16 +1800,17 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                         if (shouldUpdateCandidates) {
                             updateCandidates()
                         } else {
-                            val committedCandidate = Mapping(selectedCandidate!!)
+                            val committed = Mapping(candidate)
+                            committedCandidate = committed
                             selectedCandidate = null
                             clearComposing(false)
                             updateRelatedPhrase(false)
 
-                            if (committedCandidate.getWord() != null) {
-                                SearchSrv!!.learnRelatedPhraseAndUpdateScore(committedCandidate)
+                            if (committed.getWord() != null) {
+                                SearchSrv!!.learnRelatedPhraseAndUpdateScore(committed)
 
                                 //do reverse lookup and display notification if required.
-                                SearchSrv!!.getCodeListStringFromWord(committedCandidate.getWord())
+                                SearchSrv!!.getCodeListStringFromWord(committed.getWord())
                             }
                         }
                     } else {
@@ -1802,10 +1825,10 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                         if (!mEnglishOnly) clearComposing(false)
                     }
                 }
-            } else if (LIMEUtilities.isUnicodeSurrogate(selectedCandidate!!.getWord())
-                && selectedCandidate!!.isEmojiRecord()
+            } else if (LIMEUtilities.isUnicodeSurrogate(candidate.getWord())
+                && candidate.isEmojiRecord()
             ) { //Jeremy '15,7,16; narrowed to emoji-only so CJK Ext-B uses main flow (#62)
-                ic!!.commitText(selectedCandidate!!.getWord(), 1)
+                ic!!.commitText(candidate.getWord(), 1)
                 clearComposing(false)
             }
         } catch (e: Exception) {
@@ -4015,14 +4038,11 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                                     }
                                 }
 
-                                if (!emojiList.isEmpty()) {
-                                    insertPosition =
-                                        adjustedEmojiInsertionPosition(list, insertPosition)
-                                    list.addAll(insertPosition, emojiList)
-                                }
+                                insertNewEmoji(list, emojiList, insertPosition)
                             }
                         }
 
+                        if (isInterrupted || this !== queryThread) return
                         setSuggestions(list, finalHasPhysicalKeyPressed, selkey)
 
                         if (DEBUG) Log.i(
@@ -4107,8 +4127,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                     }
 
                     if (after || matchedtemp) {
-                        tempEnglishList!!.clear()
-
+                        val prefix = tempEnglishWord.toString()
                         val finalHasPhysicalKeyPressed = hasPhysicalKeyPressed
                         if (queryThread != null && queryThread!!.isAlive()) queryThread!!.interrupt()
                         queryThread = object : Thread() {
@@ -4116,7 +4135,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                                 var suggestions: MutableList<Mapping?>? = null
                                 try {
                                     suggestions =
-                                        SearchSrv!!.getEnglishSuggestions(tempEnglishWord.toString())
+                                        SearchSrv!!.getEnglishSuggestions(prefix)
                                 } catch (e: RemoteException) {
                                     Log.e(TAG, "Error in suggestion processing", e)
                                 }
@@ -4127,12 +4146,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                                     return  // terminate thread here, since it is interrupted and more recent getMappingByCode will update the suggestions.
                                 }
 
-                                list.addAll(
-                                    buildEnglishPredictionCandidates(
-                                        tempEnglishWord.toString(),
-                                        suggestions
-                                    )
-                                )
+                                list.addAll(buildEnglishPredictionCandidates(prefix, suggestions))
 
                                 if (!list.isEmpty()) {
                                     // Setup sel key display if
@@ -4148,52 +4162,14 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                                     }
 
 
-                                    // Emoji Control
-                                    // Check the Emoji parameter setting and load icons into the suggestions list
-                                    var insertPosition = mLIMEPref!!.getEmojiDisplayPosition()
-                                    if (insertPosition > 0) {
-                                        val emojiCheck = HashMap<String?, String?>()
-                                        val emojiList: MutableList<Mapping?> =
-                                            LinkedList<Mapping?>()
-
-                                        if (!list.isEmpty()) {
-                                            val item1: MutableList<Mapping?>?
-                                            if (list.size <= insertPosition) {
-                                                insertPosition = list.size
-                                            }
-
-                                            item1 = SearchSrv!!.findEmojiForCandidate(
-                                                list.get(0)!!.getWord(), LimeDB.EmojiLocale.EN, 8
-                                            )
-                                            if (!item1.isNullOrEmpty()) {
-                                                for (m in item1) {
-                                            if (m != null && emojiCheck.get(m.getWord()) == null) {
-                                                        emojiList.add(m)
-                                                        emojiCheck.put(m.getWord(), m.getWord())
-                                                    }
-                                                }
-                                            }
-
-                                            if (!emojiList.isEmpty()) {
-                                                insertPosition = adjustedEmojiInsertionPosition(
-                                                    list,
-                                                    insertPosition
-                                                )
-                                                list.addAll(insertPosition, emojiList)
-                                            }
-                                        }
+                                    val position = mLIMEPref!!.getEmojiDisplayPosition()
+                                    if (position > 0) {
+                                        val emojis = SearchSrv!!.findEmojiForCandidate(prefix, LimeDB.EmojiLocale.EN, 8)
+                                        if (!emojis.isNullOrEmpty()) insertNewEmoji(list, emojis, position)
                                     }
 
-
-                                    //Log.i("EMOJIbefore:", tempEnglishList.size() + "");
-                                    tempEnglishList!!.addAll(list)
-                                    setEnglishPredictionSuggestions(
-                                        list,
-                                        finalHasPhysicalKeyPressed,
-                                        selkey
-                                    )
-
-                                    //Log.i("EMOJIafter:", tempEnglishList.size() + "");
+                                    if (isInterrupted || this !== queryThread || prefix != tempEnglishWord.toString()) return
+                                    setEnglishPredictionSuggestions(list, finalHasPhysicalKeyPressed, selkey)
                                 } else {
                                     //Jeremy '11,8,14
                                     clearSuggestions()
@@ -4223,9 +4199,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         // Modified by Jeremy '10, 4,1. getCode -> getWord
         // if( tempMatched != null && tempMatched.getCode() != null &&
         // !tempMatched.getCode().equals("")){
-        if (committedCandidate != null && committedCandidate!!.getWord() != null && !committedCandidate!!.getWord()!!
-                .isEmpty()
-        ) {
+        val relatedCandidate = committedCandidate ?: return
+        if (!relatedCandidate.getWord().isNullOrEmpty()) {
             val finalHasPhysicalKeyPressed = hasPhysicalKeyPressed
             if (queryThread != null && queryThread!!.isAlive()) queryThread!!.interrupt()
             queryThread = object : Thread() {
@@ -4238,13 +4213,12 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                     }
 
 
-                    if (committedCandidate != null && hasMappingList) {
-                        if (queryThread != null && queryThread!!.isAlive()) queryThread!!.interrupt()
+                    if (hasMappingList) {
                         try {
-                            if (!committedCandidate!!.isEmojiRecord() && !committedCandidate!!.isChinesePunctuationSymbolRecord()) {
+                            if (!relatedCandidate.isEmojiRecord() && !relatedCandidate.isChinesePunctuationSymbolRecord()) {
                                 list.addAll(
                                     SearchSrv!!.getRelatedByWord(
-                                        committedCandidate!!.getWord(),
+                                        relatedCandidate.getWord(),
                                         getAllRecords
                                     )
                                 )
@@ -4253,6 +4227,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                             Log.e(TAG, "Error in suggestion processing", e)
                         }
 
+                        if (isInterrupted || this !== queryThread || relatedCandidate !== committedCandidate) return
                         if (!list.isEmpty()) {
                             // Setup sel key display if
 
@@ -4318,9 +4293,18 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
     private fun bindInputInsets(container: View) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            // 首次量測即預留導覽列高度，避免顯示動畫期間暫時偏小的值壓住按鍵。
+            val bars = getSystemService(WindowManager::class.java)?.currentWindowMetrics?.windowInsets
+            val initial = bars?.getInsets(android.view.WindowInsets.Type.navigationBars())?.bottom ?: 0
+            container.setPadding(container.paddingLeft, 0, container.paddingRight, initial)
+            var largest = 0
             ViewCompat.setOnApplyWindowInsetsListener(container) { view, insets ->
-                view.setPadding(view.paddingLeft, 0, view.paddingRight,
-                    insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom)
+                var bottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
+                if (insets.isVisible(WindowInsetsCompat.Type.navigationBars())) {
+                    largest = max(largest, bottom)
+                    bottom = if (largest > 0) largest else view.paddingBottom
+                }
+                view.setPadding(view.paddingLeft, 0, view.paddingRight, bottom)
                 insets
             }
         }
@@ -4542,6 +4526,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             hasCandidatesShown = true
             hasMappingList = true
             selectedCandidate = null
+            tempEnglishList = suggestions
 
             if (mCandidateView != null) {
                 mCandidateList = suggestions as LinkedList<Mapping?>
@@ -5407,16 +5392,9 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                     + "Pick up candidate at index : " + index)
         )
 
-        // This is to prevent if user select the index more than the list
-        if (mCandidateList != null && index >= mCandidateList!!.size) {
-            return
-        }
-
-
-        if (mCandidateList != null && !mCandidateList!!.isEmpty()) {
-            selectedCandidate = mCandidateList!!.get(index)
-            //selectedIndex = index;
-        }
+        if (index < 0) return
+        val displayed = mCandidateList
+        if (displayed != null) selectedCandidate = displayed.getOrNull(index) ?: return
 
         if (mEmojiKeyboardShown && mEmojiSearchMode
             && selectedCandidate != null && selectedCandidate!!.isEmojiRecord()
@@ -5430,7 +5408,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
         val ic = getCurrentInputConnection()
 
-        if (mCompletionOn && mCompletions != null && index >= 0 && selectedCandidate!!.isPartialMatchToCodeRecord()
+        if (mCompletionOn && mCompletions != null && selectedCandidate?.isPartialMatchToCodeRecord() == true
             && index < mCompletions!!.size
         ) {  // user picked the completion suggestion item.
             val ci = mCompletions!![index]
@@ -5441,29 +5419,21 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         ) {  // user picked candidates from composing candidate or related phrase candidates
             //Jeremy '12,4,29 use mEnglishOnly instead of onIM
             commitTyped(ic)
-        } else if (mLIMEPref!!.getEnglishPrediction() && tempEnglishList != null && !tempEnglishList!!.isEmpty()) {  // user picked English prediction suggestions
-
-
-            //Log.i("EMOJI-commit-index:", index + "");
-            //Log.i("EMOJI-commit:", tempEnglishList.size() + "");
-
-
-            if (this.tempEnglishList!!.get(index)!!.isEmojiRecord()) {
-                if (ic != null) ic.commitText(
-                    this.tempEnglishList!!.get(index)!!.getWord() + " ", 1
-                )
-                if (SearchSrv != null) {
-                    SearchSrv!!.recordEmojiUsage(this.tempEnglishList!!.get(index)!!.getWord())
-                    mEmojiCategoryPages = null
-                }
+        } else if (mLIMEPref!!.getEnglishPrediction()) {
+            val predictions = tempEnglishList ?: return
+            if (displayed != null && predictions !== displayed) return
+            val picked = predictions.getOrNull(index) ?: return
+            val pickedWord = picked.getWord() ?: return
+            val prefix = tempEnglishWord?.toString() ?: return
+            if (predictions.firstOrNull()?.getWord() != prefix) return
+            if (picked.isEmojiRecord()) {
+                ic?.commitText("$pickedWord ", 1)
+                SearchSrv?.recordEmojiUsage(pickedWord)
+                mEmojiCategoryPages = null
             } else {
-                val pickedWord = this.tempEnglishList!!.get(index)!!.getWord()
-                if (ic != null) ic.commitText(
-                    pickedWord!!.substring(tempEnglishWord!!.length) + " ", 1
-                )
-                // ENG_AUTO_COMPLETION.md "Learning": increment the picked word's score so
-                // frequently chosen words rank higher (mirrors the emoji recordEmojiUsage hook).
-                if (SearchSrv != null) SearchSrv!!.recordEnglishUsage(pickedWord)
+                if (!pickedWord.startsWith(prefix, ignoreCase = true)) return
+                ic?.commitText(pickedWord.substring(prefix.length) + " ", 1)
+                SearchSrv?.recordEnglishUsage(pickedWord)
             }
 
             // ENGLISH_KB.md #0 / §2a: both pick paths appended a trailing space.
@@ -5724,8 +5694,28 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
     }
 */
+    private fun endInterruptedPhrase() {
+        if (LDComposingBuffer.isEmpty()) return
+        LDComposingBuffer = ""
+        SearchSrv?.addLDPhrase(null, true)
+        SearchSrv?.clearRunTimeSuggestion(false)
+    }
+
+    private fun finishLearning() {
+        queryThread?.interrupt()
+        committedCandidate = null
+        try {
+            endInterruptedPhrase()
+            SearchSrv?.postFinishInput()
+        } catch (e: RemoteException) {
+            Log.e(TAG, "無法儲存選字記錄", e)
+        }
+    }
+
     override fun onDestroy() {
         if (DEBUG) Log.i(TAG, "onDestroy()")
+        // 系統可能未呼叫 onFinishInput 就結束輸入服務。
+        finishLearning()
 
         // Stop monitoring IME changes when service is destroyed
         stopMonitoringIMEChanges()
@@ -6691,7 +6681,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         private const val TAG = "LIMEService"
         private const val IMKEYS_CONFIG = "imkeys"
 
-        private var queryThread: Thread? = null // queryThread for no-blocking I/O  Jeremy '15,6,1
+        @Volatile private var queryThread: Thread? = null // queryThread for no-blocking I/O  Jeremy '15,6,1
 
         @JvmField
         val KEYCODE_SWITCH_TO_SYMBOL_MODE: Int = -2
@@ -6714,6 +6704,14 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         @JvmStatic
         fun getRestrictedFieldSymbolFlag(inputType: Int): Boolean {
             return getRestrictedFieldKeyboardMode(inputType) != LIMEKeyboardSwitcher.MODE_PHONE
+        }
+
+        internal fun effectiveInputClass(inputType: Int): Int {
+            val type = inputType and EditorInfo.TYPE_MASK_CLASS
+            // 部分 App 只指定密碼或電子郵件變體，未設定文字類別。
+            return if (type == EditorInfo.TYPE_NULL &&
+                isForcedEnglishTextVariation(inputType and EditorInfo.TYPE_MASK_VARIATION)
+            ) EditorInfo.TYPE_CLASS_TEXT else type
         }
 
         @JvmStatic
@@ -7100,6 +7098,18 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         private const val ACTION_SPLIT_KEYBOARD = 5
         private const val ACTION_VOICEINPUT = 6
 
+
+        internal fun hasRemainder(input: CharSequence, consumed: Int): Boolean =
+            consumed in 0 until input.length && (input.length - consumed > 1 || input[consumed] != ' ')
+
+        internal fun insertNewEmoji(list: MutableList<Mapping?>, emojis: List<Mapping?>, requested: Int) {
+            if (emojis.isEmpty()) return
+            var position = adjustedEmojiInsertionPosition(list, requested)
+            for (emoji in emojis) {
+                val word = emoji?.getWord() ?: continue
+                if (list.none { it?.getWord() == word }) list.add(position++, emoji)
+            }
+        }
 
         @JvmStatic
         fun adjustedEmojiInsertionPosition(

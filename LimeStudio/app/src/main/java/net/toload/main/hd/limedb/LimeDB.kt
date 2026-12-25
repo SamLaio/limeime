@@ -39,7 +39,7 @@ import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
-import java.io.FileReader
+import java.io.InputStreamReader
 import java.io.InputStream
 import java.io.IOException
 import java.io.OutputStreamWriter
@@ -131,15 +131,15 @@ open class LimeDB(private val mContext: Context) :
         val version: Double
     )
 
-    private val keysDefMap = HashMap<String?, HashMap<String?, String?>?>()
-    private val keysReMap = HashMap<String?, HashMap<String?, String?>?>()
-    private val keysDualMap = HashMap<String?, HashMap<String?, String?>?>()
+    private val keysDefMap = ConcurrentHashMap<String?, HashMap<String?, String?>?>()
+    private val keysReMap = ConcurrentHashMap<String?, HashMap<String?, String?>?>()
+    private val keysDualMap = ConcurrentHashMap<String?, HashMap<String?, String?>?>()
 
-    private var lastCode: String? = ""
-    private var lastValidDualCodeList: String? = ""
+    @Volatile private var lastCode: String? = ""
+    @Volatile private var lastValidDualCodeList: String? = ""
 
     private var filename: File? = null
-    private var tableName = "custom"
+    @Volatile private var tableName = "custom"
 
     /**
      * Gets the count of records loaded during the last file loading operation.
@@ -166,16 +166,13 @@ open class LimeDB(private val mContext: Context) :
 
     private var finish = false
 
-    private var isPhysicalKeyboardPressed = false
+    @Volatile private var isPhysicalKeyboardPressed = false
 
     private val mLIMEPref: LIMEPreferenceManager
 
-    private var importThread: Thread? = null
+    @Volatile private var importThread: Thread? = null
     private var exportThread: Thread? = null
-    private var threadAborted = false
-
-    // Cache for Related Score
-    private val relatedScore = HashMap<String?, Int?>()
+    @Volatile private var threadAborted = false
 
     // Han and Emoji Databases
     private var hanConverter: LimeHanConverter? = null
@@ -626,24 +623,24 @@ open class LimeDB(private val mContext: Context) :
      * it returns true if a valid connection already exists.
      * 
      * 
-     * When reopening, this method also clears the related phrase score cache.
-     * 
      * @param force_reload If true, force close and reopen the connection; if false,
      * return true if connection already exists
      * @return true if database connection is open and ready, false otherwise
      */
     fun openDBConnection(force_reload: Boolean): Boolean {
+        if (heldByAnotherThread()) return false
         if (DEBUG) {
             Log.i(TAG, "openDBConnection(), force_reload = " + force_reload)
             if (db != null) Log.i(TAG, "db.isOpen()" + db!!.isOpen())
         }
 
-        if (!force_reload && db != null && db!!.isOpen()) {
+        if (!force_reload && db?.isOpen == true) {
             try {
                 db!!.rawQuery("SELECT 1", null).use { cursor ->
                     return true
                 }
             } catch (e: Exception) {
+                if (heldByAnotherThread()) return false
                 Log.w(TAG, "openDBConnection(): existing database handle is stale, reopening", e)
                 try {
                     db!!.close()
@@ -653,8 +650,6 @@ open class LimeDB(private val mContext: Context) :
             }
         }
 
-        // Reset related phrase score cache
-        relatedScore.clear()
 
         if (force_reload) {
             try {
@@ -665,9 +660,9 @@ open class LimeDB(private val mContext: Context) :
                 Log.e(TAG, "Error in database operation", e)
             }
         }
+        if (heldByAnotherThread()) return false
         db = this.writableDatabase
-        isDatabaseOnHold = false
-        return db != null && db!!.isOpen()
+        return db?.isOpen == true
     }
 
     fun ensureCurrentDatabase() {
@@ -683,29 +678,19 @@ open class LimeDB(private val mContext: Context) :
         refreshDictionaryDataIfNeeded()
     }
 
-    /**
-     * Jeremy '12,5,1  checkDBConnection try to openDBConnection if db is not open.
-     * Return true if the db connection is valid, return false if dbConnection is not valid
-     * 
-     * @return return true if db connection is ready.
-     */
+    /** 傳回 true 表示目前無法使用資料庫。 */
     private fun checkDBConnection(): Boolean {
         //Jeremy '12,5,1 mapping loading. db is locked
         if (DEBUG) Log.i(TAG, "checkDBConnection()")
 
-        if (isDatabaseOnHold) {   //mapping loading in progress, database is not available for query
+        if (heldByAnotherThread()) {
             if (DEBUG) Log.i(TAG, "checkDBConnection() : mapping loading ")
 
 
-            // Only show Toast and loop on main thread (UI thread)
-            // In test environments or background threads, don't block indefinitely
             val mainLooper = Looper.getMainLooper()
             if (mainLooper != null && Looper.myLooper() == mainLooper) {
-                // We're on the main thread, safe to show Toast and loop
-                //Toast.makeText(mContext, mContext.getText(R.string.l3_database_loading), Toast.LENGTH_SHORT).show();
-                //Looper.loop();
-                // After loop returns, check connection again
-                return !openDBConnection(false)
+                // 即使只查 SELECT 1，也可能被寫入交易阻塞。
+                return true
             } else {
                 // We're on a background thread or in test environment
                 // Don't block indefinitely - wait with timeout instead
@@ -744,45 +729,23 @@ open class LimeDB(private val mContext: Context) :
         return !openDBConnection(false)
     }
 
-    /**
-     * Deletes all records from the specified tableName.
-     * 
-     * 
-     * This method:
-     * 
-     *  * Waits for any active loading thread to complete
-     *  * Deletes all records from the tableName if any exist
-     *  * Resets IM information for the tableName
-     *  * Clears the blacklist cache
-     * 
-     * 
-     * 
-     * This is typically used when reloading a mapping file or resetting
-     * an input method tableName.
-     * 
-     * @param tableName The tableName name to clear (must be a valid tableName name)
-     */
+    /** 清表與移除輸入法設定屬於同一筆交易。 */
     open fun clearTable(tableName: String) {
         if (DEBUG) Log.i(TAG, "clearTable()")
-        if (importThread != null) {
-            threadAborted = true
-            while (importThread!!.isAlive()) {
-                Log.d(TAG, "clearTable():waiting for loadingMappingThread stopped...")
-                SystemClock.sleep(SLEEP_DELAY_100_MS.toLong())
+        removeTable(tableName, false)
+    }
+
+    fun removeTable(table: String, keepLearned: Boolean) {
+        require(isMappingTable(table) || table == LIME.DB_TABLE_RELATED)
+        withDatabaseHeld { database ->
+            database.transaction {
+                if (keepLearned && table != LIME.DB_TABLE_RELATED) ImportTables.save(database, table)
+                database.delete(table, null, null)
+                database.delete(LIME.DB_TABLE_IM, "code=?", arrayOf(table))
             }
         }
-
-        if (countRecords(tableName, null, null) > 0) db!!.delete(tableName, null, null)
-
-
         finish = false
-        resetImConfig(tableName)
-
-        if (blackListCache != null) blackListCache!!.clear() //Jeremy '12, 6,3 clear black list cache after mapping file updated 
-
-
-        // Reset cache in SearchServer to ensure consistency
-        SearchServer.resetCache(true)
+        invalidateImportedData()
     }
 
 
@@ -971,53 +934,37 @@ open class LimeDB(private val mContext: Context) :
             }
         }
 
-        var dictotal = mLIMEPref.totalUserdictRecords?.toInt() ?: 0
+        val dictotal = mLIMEPref.totalUserdictRecords?.toIntOrNull() ?: 0
 
         if (DEBUG) Log.i(
             TAG,
             "addOrUpdateRelatedPhraseRecord(): pword:" + pword + " cword:" + cword + "dictotoal:" + dictotal
         )
 
-        var score = 1
-
-        val cv = ContentValues()
-        try {
-            val munit = this.isRelatedPhraseExistOnDB(db!!, pword, cword)
-
-            if (munit == null) {
-                cv.put(LIME.DB_RELATED_COLUMN_PWORD, pword)
-                cv.put(LIME.DB_RELATED_COLUMN_CWORD, cword)
-                cv.put(LIME.DB_RELATED_COLUMN_USERSCORE, score)
-                db!!.insert(LIME.DB_TABLE_RELATED, null, cv)
-                dictotal++
-                mLIMEPref.totalUserdictRecords = dictotal.toString()
-                if (DEBUG) Log.i(
-                    TAG,
-                    "addOrUpdateRelatedPhraseRecord(): new record, dictotal:" + dictotal
-                )
-            } else { //the item exist in preload related database.
-                val existingScore = relatedScore.get(munit.getId())
-                if (existingScore == null) {
-                    score = munit.getScore() + 1
-                    relatedScore.put(munit.getId(), score)
+        val database = db!!
+        return try {
+            var added = false
+            val score = database.transaction {
+                val existing = isRelatedPhraseExistOnDB(database, pword, cword)
+                val next = (existing?.getScore() ?: 0) + 1
+                val values = ContentValues()
+                values.put(LIME.DB_RELATED_COLUMN_USERSCORE, next)
+                if (existing == null) {
+                    values.put(LIME.DB_RELATED_COLUMN_PWORD, pword)
+                    values.put(LIME.DB_RELATED_COLUMN_CWORD, cword)
+                    database.insertOrThrow(LIME.DB_TABLE_RELATED, null, values)
+                    added = true
                 } else {
-                    score = existingScore + 1
-                    relatedScore.put(munit.getId(), score)
+                    database.update(LIME.DB_TABLE_RELATED, values, "_id=?", arrayOf(existing.getId()))
                 }
-                cv.put(LIME.DB_RELATED_COLUMN_USERSCORE, score)
-                db!!.update(LIME.DB_TABLE_RELATED, cv, FIELD_ID + " = " + munit.getId(), null)
-
-
-                if (DEBUG) Log.i(
-                    TAG,
-                    "addOrUpdateRelatedPhraseRecord():update score on existing record; score:" + score
-                )
+                next
             }
+            if (added) mLIMEPref.totalUserdictRecords = (dictotal + 1).toString()
+            score
         } catch (e: Exception) {
-            Log.e(TAG, "Error in addOrUpdateRelatedPhraseRecord() database operation", e)
+            Log.e(TAG, "無法更新關聯詞", e)
+            -1
         }
-
-        return score
     }
 
     /**
@@ -1065,43 +1012,28 @@ open class LimeDB(private val mContext: Context) :
             "addOrUpdateMappingRecord(), code = '" + code + "'. word=" + word + ", score =" + score
         )
         //Jeremy '12,4,17 !checkDBConnection() when db is restoring or replaced.
-        if (checkDBConnection()) return
-
+        if (!isMappingTable(table) || code.isEmpty() || word.isEmpty() || checkDBConnection()) return
+        val database = db!!
         try {
-            val munit = isMappingExistOnDB(db!!, table, code, word)
-            val cv = ContentValues()
-
-            if (munit == null) {
-                if (!code.isEmpty() && !word.isEmpty()) {
-                    cv.put(FIELD_CODE, code)
-                    removeFromBlackList(code) // remove from black list if it listed. Jeremy 12,6, 4
+            database.transaction {
+                val current = isMappingExistOnDB(database, table, code, word)
+                val values = ContentValues()
+                values.put(FIELD_SCORE, if (score == -1) (current?.getScore() ?: 0) + 1 else score)
+                if (current == null) {
+                    values.put(FIELD_CODE, code)
+                    values.put(FIELD_WORD, word)
                     if (table == LIME.DB_TABLE_PHONETIC) {
-                        val noToneCode = code.replace("[ 3467]".toRegex(), "")
-                        cv.put(FIELD_NO_TONE_CODE, noToneCode) //Jeremy '12,6,1, add missing space
-                        removeFromBlackList(noToneCode) // remove from black list if it listed. Jeremy 12,6, 4
+                        values.put(FIELD_NO_TONE_CODE, code.replace(Regex("[ 3467]"), ""))
                     }
-                    cv.put(FIELD_WORD, word)
-                    cv.put(FIELD_SCORE, if (score == -1) 1 else score)
-                    db!!.insert(table, null, cv)
-
-
-                    if (DEBUG) Log.i(
-                        TAG,
-                        "addOrUpdateMappingRecord(): mapping does not exist, new record inserted"
-                    )
+                    database.insertOrThrow(table, null, values)
+                } else {
+                    database.update(table, values, "_id=?", arrayOf(current.getId()))
                 }
-            } else { //the item exist in preload related database.
-
-                val newScore = if (score == -1) munit.getScore() + 1 else score
-                cv.put(FIELD_SCORE, newScore)
-                db!!.update(table, cv, FIELD_ID + " = " + munit.getId(), null)
-                if (DEBUG) Log.i(
-                    TAG,
-                    "addOrUpdateMappingRecord(): mapping exist, update score on existing record; score:" + score
-                )
             }
+            removeFromBlackList(code)
+            if (table == LIME.DB_TABLE_PHONETIC) removeFromBlackList(code.replace(Regex("[ 3467]"), ""))
         } catch (e: Exception) {
-            Log.e(TAG, "Error in addOrUpdateMappingRecord() database operation", e)
+            Log.e(TAG, "無法儲存學習記錄", e)
         }
     }
 
@@ -1122,45 +1054,23 @@ open class LimeDB(private val mContext: Context) :
      * @param srcUnit The Mapping object containing the record to update
      */
     @Synchronized
-    open fun addScore(srcUnit: Mapping?) {
-        //Jeremy '12,4,17 !checkDBConnection() when db is restoring or replaced.
+    open fun addScore(srcUnit: Mapping?) = addScore(srcUnit, tableName)
 
+    open fun addScore(srcUnit: Mapping?, table: String) {
+        val word = srcUnit?.getWord()?.takeIf { it.isNotBlank() } ?: return
         if (checkDBConnection()) return
-
-        //Jeremy '11,7,31  even selected from related list, update the corresponding score in im table.
-        // Jeremy '11,6,12 Id=null denotes selection from related list in im table
-        //Jeremy '11,9,8 query highest score first.  Erase related list if new score is not highest.
         try {
-            if (srcUnit != null && srcUnit.getWord() != null && !srcUnit.getWord()!!
-                    .trim { it <= ' ' }.isEmpty()
-            ) {
-                if (DEBUG) Log.i(TAG, "addScore(): addScore on word:" + srcUnit.getWord())
-
-                if (srcUnit.isRelatedPhraseRecord()) {
-                    val score: Int
-                    val existingScore = relatedScore.get(srcUnit.getId())
-                    if (existingScore == null) {
-                        score = srcUnit.getScore() + 1
-                        relatedScore.put(srcUnit.getId(), score)
-                    } else {
-                        score = existingScore + 1
-                        relatedScore.put(srcUnit.getId(), score)
-                    }
-
-                    val cv = ContentValues()
-                    cv.put(LIME.DB_RELATED_COLUMN_USERSCORE, score)
-                    db!!.update(LIME.DB_TABLE_RELATED, cv, FIELD_ID + " = " + srcUnit.getId(), null)
-
-                    //Log.i("TAG RELATED B", srcUnit.getId() + " : Related ADD Score :" + score);
-                } else {
-                    val cv = ContentValues()
-                    cv.put(FIELD_SCORE, srcUnit.getScore() + 1)
-                    // Jeremy 11',7,29  update according to word instead of ID, may have multiple records matching word but with diff code/id
-                    db!!.update(tableName, cv, FIELD_WORD + " = '" + srcUnit.getWord() + "'", null)
-                }
+            if (srcUnit.isRelatedPhraseRecord()) {
+                // 字庫可能已更新，列號只能在相同詞對之間用來判斷優先順序。
+                db!!.execSQL("UPDATE related SET score=ifnull(score,0)+1 WHERE _id=(" +
+                    "SELECT _id FROM related WHERE pword=? AND cword=? ORDER BY _id=? DESC, _id LIMIT 1)",
+                    arrayOf(srcUnit.getPword(), word, srcUnit.getId()))
+            } else if (isMappingTable(table)) {
+                db!!.execSQL("UPDATE $table SET score=max(ifnull(score,0),?)+1 WHERE word=?",
+                    arrayOf(srcUnit.getScore(), word))
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error in database operation", e)
+            Log.e(TAG, "無法更新選字分數", e)
         }
     }
 
@@ -1366,15 +1276,16 @@ open class LimeDB(private val mContext: Context) :
         }
         if (DEBUG) Log.i(TAG, "keyToKeyName():keyTable:" + keyTable)
 
-        if (composingText) { // building composing text and get dual mapped codes		
+        var dualCodes: String? = null
+        if (composingText) {
 
             if (code != lastCode) {
                 // un-synchronized cache. do the preprocessing again.
                 //preProcessingForExtraQueryConditions(preProcessingRemappingCode(code));
                 getMappingByCode(code, false, false)
             }
-            //String dualCodeList = lastValidDualCodeList;
-            if (lastValidDualCodeList != null) {
+            dualCodes = lastValidDualCodeList
+            if (dualCodes != null) {
                 if (DEBUG) Log.i(
                     TAG, "keyToKeyName():lastValidDualCodeList:" + lastValidDualCodeList +
                             " table:" + table + " tableName:" + tableName
@@ -1537,8 +1448,8 @@ open class LimeDB(private val mContext: Context) :
                 }
 
                 keyMap.put("|", "|") //put the seperator for multi-code display
-                keysDefMap.put(keyTable, keyMap)
                 if (finalKeyMap != null) keysDefMap.put("final_" + keyTable, finalKeyMap)
+                keysDefMap.put(keyTable, keyMap)
             }
         }
 
@@ -1548,14 +1459,11 @@ open class LimeDB(private val mContext: Context) :
             if (DEBUG) Log.i(TAG, "keyToKeyName():nokeysDefMap found!!")
             return code
         } else {
-            if (composingText &&
-                (lastValidDualCodeList != null)
-            )  //Jeremy '11,10,6 bug fixed on rmapping returning orignal code.
-                code = lastValidDualCodeList!!
+            if (dualCodes != null) code = dualCodes
             if (DEBUG) Log.i(TAG, "keyToKeyName():lastValidDualCodeList=" + lastValidDualCodeList)
 
             var result = StringBuilder()
-            val keyMap = keysDefMap.get(keyTable)
+            val keyMap = keysDefMap[keyTable] ?: return code
             val finalKeyMap = keysDefMap.get("final_" + keyTable)
 
             // do the real conversion
@@ -1742,6 +1650,7 @@ open class LimeDB(private val mContext: Context) :
         code = code.lowercase() //Jeremy '12,4,1 moved from SearchService.getMappingByCode();
         // Step.2 Build extra getMappingByCode conditions. (e.g. dualcode remap)
         val extraConditions = preProcessingForExtraQueryConditions(code)
+        if (tableName == LIME.DB_TABLE_PHONETIC) code = lastTones(code)
         var extraSelectClause: String? = ""
         var extraExactMatchClause: String? = ""
         if (extraConditions != null) {
@@ -2027,13 +1936,13 @@ open class LimeDB(private val mContext: Context) :
                             finalKeyRemapString!!.substring(i, i + 1)
                         )
                     }
-                    keysReMap.put(remaptable, reMap)
                     if (finalReMap != null) keysReMap.put("final_" + remaptable, finalReMap)
+                    keysReMap.put(remaptable, reMap)
                 }
             }
 
             if (!keysReMap[remaptable].isNullOrEmpty()) {
-                val reMap = keysReMap.get(remaptable)
+                val reMap = keysReMap[remaptable] ?: return code
                 val finalReMap = keysReMap.get("final_" + remaptable)
 
                 newcode = StringBuilder()
@@ -2269,7 +2178,7 @@ open class LimeDB(private val mContext: Context) :
                 dualcode = StringBuilder(code)
             } else {
                 isCodeDualMapped = true
-                val reMap = keysDualMap.get(remaptable)
+                val reMap = keysDualMap[remaptable] ?: return null
                 dualcode = StringBuilder()
                 // testing if code contains dual mapped characters. 
                 for (i in 0..<code.length) {
@@ -2988,6 +2897,7 @@ open class LimeDB(private val mContext: Context) :
         val result: MutableList<Mapping?> = LinkedList<Mapping?>()
 
 
+        if (checkDBConnection()) return result
         if (mLIMEPref.getSimiliarEnable()) {
             if (pword != null && !pword.trim { it <= ' ' }.isEmpty()) {
                 var cursor: Cursor?
@@ -2998,9 +2908,7 @@ open class LimeDB(private val mContext: Context) :
                 //Jeremy '12,12,21 Add limitClause to limit candidates in only 1 page first.
                 //					to do 2 stage query.
                 //Jeremy '14,12,38 Add query on word length > 1 to include last character into query
-                val limitClause: String?
-
-                limitClause = if (getAllRecords) FINAL_RESULT_LIMIT else INITIAL_RESULT_LIMIT
+                val limit = (if (getAllRecords) FINAL_RESULT_LIMIT else INITIAL_RESULT_LIMIT).toInt()
 
                 val pwordCodePointLength = pword.codePointCount(0, pword.length)
                 if (pwordCodePointLength > 1) {
@@ -3010,13 +2918,12 @@ open class LimeDB(private val mContext: Context) :
                     var selectString =
                         ("SELECT " + FIELD_ID + ", " + FIELD_DIC_pword + ", " + FIELD_DIC_cword + ", "
                                 + LIME.DB_RELATED_COLUMN_BASESCORE + ", " + LIME.DB_RELATED_COLUMN_USERSCORE
-                                + ", length(" + FIELD_DIC_pword + ") as len FROM " + LIME.DB_TABLE_RELATED + " where "
-                                + FIELD_DIC_pword + " = ? or " + FIELD_DIC_pword + " = ?"
+                                + ", length(" + FIELD_DIC_pword + ") as len FROM " + LIME.DB_TABLE_RELATED + " where ("
+                                + FIELD_DIC_pword + " = ? or " + FIELD_DIC_pword + " = ?)"
                                 + " and " + FIELD_DIC_cword + " is not null"
                                 + " order by len desc, " + LIME.DB_RELATED_COLUMN_USERSCORE + " desc, "
                                 + LIME.DB_RELATED_COLUMN_BASESCORE + " desc ")
 
-                    selectString = selectString + " limit " + limitClause
 
                     if (DEBUG) Log.i(TAG, "getRelatedPhrase() selectString = " + selectString)
 
@@ -3036,19 +2943,20 @@ open class LimeDB(private val mContext: Context) :
                         null,
                         null,
                         (LIME.DB_RELATED_COLUMN_USERSCORE + " DESC, "
-                                + LIME.DB_RELATED_COLUMN_BASESCORE + " DESC"),
-                        limitClause
+                                + LIME.DB_RELATED_COLUMN_BASESCORE + " DESC")
                     )
                 }
                 if (cursor != null) {
                     if (cursor.moveToFirst()) {
-                        var rsize = 0
+                        val words = HashSet<String>()
                         do {
+                            val word = getCursorString(cursor, LIME.DB_RELATED_COLUMN_CWORD)
+                            if (word.isEmpty() || !words.add(word)) continue
                             val munit = Mapping()
 
                             munit.setId(getCursorString(cursor, LIME.DB_RELATED_COLUMN_ID))
                             munit.setPword(getCursorString(cursor, LIME.DB_RELATED_COLUMN_PWORD))
-                            munit.setWord(getCursorString(cursor, LIME.DB_RELATED_COLUMN_CWORD))
+                            munit.setWord(word)
                             munit.setScore(getCursorInt(cursor, LIME.DB_RELATED_COLUMN_USERSCORE))
                             munit.setBasescore(
                                 getCursorInt(
@@ -3059,16 +2967,17 @@ open class LimeDB(private val mContext: Context) :
                             munit.setCode("")
                             munit.setRelatedPhraseRecord()
                             result.add(munit)
-                            rsize++
+                            if (result.size == limit) {
+                                if (!getAllRecords && cursor.moveToNext()) {
+                                    result.add(Mapping().apply {
+                                        setCode("has_more_records")
+                                        setWord("...")
+                                        setHasMoreRecordsMarkRecord()
+                                    })
+                                }
+                                break
+                            }
                         } while (cursor.moveToNext())
-                        val temp = Mapping()
-                        temp.setCode("has_more_records")
-                        temp.setWord("...")
-                        temp.setHasMoreRecordsMarkRecord()
-
-                        if ((!getAllRecords && rsize == INITIAL_RESULT_LIMIT.toInt())) result.add(
-                            temp
-                        )
                     }
                     cursor.close()
                 }
@@ -3129,7 +3038,7 @@ open class LimeDB(private val mContext: Context) :
 
         holdDBConnection()
         try {
-            db!!.execSQL("attach database '" + targetFile.getAbsolutePath() + "' as sourceDB")
+            db!!.execSQL("ATTACH DATABASE ? AS sourceDB", arrayOf(targetFile.absolutePath))
 
             // Backup mapping tables
             if (tableNames != null && !tableNames.isEmpty()) {
@@ -3159,7 +3068,8 @@ open class LimeDB(private val mContext: Context) :
 
             // Backup related table if requested
             if (includeRelated) {
-                db!!.execSQL("insert into sourceDB." + LIME.DB_TABLE_RELATED + " select * from " + LIME.DB_TABLE_RELATED)
+                db!!.execSQL("INSERT INTO sourceDB.related(pword,cword,score,basescore) " +
+                    "SELECT pword,cword,score,basescore FROM main.related")
             }
 
             db!!.execSQL("detach database sourceDB")
@@ -3238,169 +3148,112 @@ open class LimeDB(private val mContext: Context) :
      * @param includeRelated If true, also import the related phrase table
      * @param overwriteExisting If true, delete existing data before importing
      */
+    @JvmOverloads
     fun importDb(
         sourceFile: File?,
         tableNames: MutableList<String?>?,
         includeRelated: Boolean,
-        overwriteExisting: Boolean
+        overwriteExisting: Boolean,
+        keepLearned: Boolean = false
     ) {
-        if (checkDBConnection()) return
-        if (sourceFile == null || !sourceFile.exists()) {
-            Log.e(TAG, "importDb(): sourceFile is null or doesn't exist")
-            return
-        }
-
-        // Validate table names and filter out invalid ones
-        val validTableNames: MutableList<String> = ArrayList<String>()
-        if (tableNames != null) {
-            for (tableName in tableNames) {
-                if (isValidTableName(tableName)) {
-                    validTableNames.add(tableName!!)
-                } else {
-                    Log.w(TAG, "importDb(): Skipping invalid table name: " + tableName)
-                }
-            }
-        }
-
-        // If no valid table names and not including related, nothing to import
-        if ((validTableNames.isEmpty()) && !includeRelated) {
-            Log.w(TAG, "importDb(): No valid tables to import")
-            return
-        }
-
-        // Delete existing data if overwrite requested
-        if (overwriteExisting) {
-            if (!validTableNames.isEmpty()) {
-                for (tableName in validTableNames) {
-                    clearTable(tableName)
-                }
-                // Delete IM info for these tables
-                if (validTableNames.size == 1) {
-                    val tableName: String? = validTableNames.get(0)
-                    db!!.execSQL("delete from " + LIME.DB_TABLE_IM + " where " + LIME.DB_IM_COLUMN_CODE + "='" + tableName + "'")
-                } else if (validTableNames.size > 1) {
-                    val whereClause = StringBuilder(LIME.DB_IM_COLUMN_CODE + " IN (")
-                    for (i in validTableNames.indices) {
-                        if (i > 0) whereClause.append(",")
-                        whereClause.append("'").append(validTableNames.get(i)).append("'")
+        val source = requireNotNull(sourceFile)
+        val tables = tableNames.orEmpty().map { requireNotNull(it) }
+        require(tables.all(::isMappingTable))
+        require(tables.isNotEmpty() || includeRelated)
+        val custom = ImportTables.checkSource(source, tables, includeRelated)
+        withDatabaseHeld { database ->
+            database.execSQL("ATTACH DATABASE ? AS sourceDB", arrayOf(source.absolutePath))
+            try {
+                database.transaction {
+                    for (table in tables) {
+                        if (keepLearned) ImportTables.save(database, table)
+                        if (overwriteExisting) database.delete(table, null, null)
+                        val from = if (custom) LIME.DB_TABLE_CUSTOM else table
+                        importMappingRowsFromAttachedSource(database, table, from)
+                        if (keepLearned) ImportTables.restore(database, table)
+                        importImRows(database, table, tables.size == 1)
                     }
-                    whereClause.append(")")
-                    db!!.execSQL("delete from " + LIME.DB_TABLE_IM + " where " + whereClause)
+                    if (includeRelated) {
+                        if (overwriteExisting) ImportTables.saveRelated(database)
+                        val columns = tableColumns(database, "sourceDB.related")
+                        val score = when {
+                            "user_score" in columns -> "user_score"
+                            "score" in columns -> "score"
+                            else -> "0"
+                        }
+                        val base = when {
+                            "basescore" in columns -> "basescore"
+                            "base_score" in columns -> "base_score"
+                            "user_score" in columns && "score" in columns -> "score"
+                            else -> "0"
+                        }
+                        database.execSQL("INSERT INTO related(pword,cword,score,basescore) " +
+                            "SELECT pword,cword,ifnull($score,0),ifnull($base,0) FROM sourceDB.related " +
+                            "WHERE pword <> '' AND cword <> ''")
+                        if (overwriteExisting) ImportTables.restoreRelated(database)
+                    }
                 }
-            }
-            if (includeRelated) {
-                clearTable(LIME.DB_TABLE_RELATED)
+            } finally {
+                database.execSQL("DETACH DATABASE sourceDB")
             }
         }
+        invalidateImportedData()
+    }
 
+    private fun importImRows(database: SQLiteDatabase, table: String, single: Boolean) {
+        database.delete(LIME.DB_TABLE_IM, "code=?", arrayOf(table))
+        val hasIm = database.rawQuery("SELECT 1 FROM sourceDB.sqlite_master WHERE type='table' AND name='im'", null)
+            .use { it.moveToFirst() }
+        if (hasIm) {
+            val source = tableColumns(database, "sourceDB.im")
+            val fields = listOf("title", "desc", "keyboard", "disable", "selkey", "endkey", "spacestyle")
+                .filter { it in source }.joinToString()
+            if ("title" in source && "desc" in source) {
+                // 單一字庫的代碼可能與目的表不同，匯入時只改副本。
+                val filter = if (single) "" else " WHERE code=?"
+                database.execSQL("INSERT INTO im(code, $fields) SELECT ?, $fields FROM sourceDB.im$filter",
+                    if (single) arrayOf(table) else arrayOf(table, table))
+            }
+        }
+        database.execSQL("INSERT INTO im(code, title, desc) SELECT ?, ?, ? " +
+            "WHERE NOT EXISTS (SELECT 1 FROM im WHERE code=? AND title=?)",
+            arrayOf(table, LIME.IM_FULL_NAME, defaultImFullName(table, table), table, LIME.IM_FULL_NAME))
+    }
+
+    private fun isMappingTable(table: String) =
+        isValidTableName(table) && !table.endsWith("_user") && table != LIME.DB_TABLE_RELATED &&
+            table != LIME.DB_TABLE_IM && table != LIME.DB_TABLE_KEYBOARD
+
+    private fun invalidateImportedData() {
+        blackListCache?.clear()
+        keysDefMap.clear()
+        keysReMap.clear()
+        keysDualMap.clear()
+        resetCache()
+    }
+
+    private inline fun <T> SQLiteDatabase.transaction(block: () -> T): T {
+        beginTransaction()
+        try {
+            val result = block()
+            setTransactionSuccessful()
+            return result
+        } finally {
+            endTransaction()
+        }
+    }
+
+    private inline fun withDatabaseHeld(block: (SQLiteDatabase) -> Unit) {
         holdDBConnection()
         try {
-            db!!.execSQL("attach database '" + sourceFile.getAbsolutePath() + "' as sourceDB")
-
-            // Import mapping tables
-            if (!validTableNames.isEmpty()) {
-                for (tableName in validTableNames) {
-                    // Check if backup-format table exists in the attached source DB
-                    var customCheck: Cursor? = null
-                    var hasCustom = false
-                    try {
-                        customCheck = db!!.rawQuery(
-                            "SELECT name FROM sourceDB.sqlite_master WHERE type='table' AND name=?",
-                            arrayOf<String>(LIME.DB_TABLE_CUSTOM)
-                        )
-                        hasCustom = customCheck != null && customCheck.getCount() > 0
-                    } catch (ignored: Exception) {
-                        // Safe to ignore; we'll fallback to direct format below
-                    } finally {
-                        if (customCheck != null) customCheck.close()
-                    }
-
-                    if (hasCustom) {
-                        importMappingRowsFromAttachedSource(db!!, tableName, LIME.DB_TABLE_CUSTOM)
-                    } else {
-                        Log.d(
-                            TAG,
-                            "importDb(): sourceDB.custom not found, using sourceDB." + tableName
-                        )
-                        importMappingRowsFromAttachedSource(db!!, tableName, tableName)
-                    }
-                }
-
-                // Import and update IM information
-                // For single table, update all IM records to use that table's code
-                // For multiple tables, we can't update all to one code, so just import as-is
-                checkNotNull(tableNames)
-                if (tableNames.size == 1) {
-                    val tableName = tableNames.get(0)
-                    db!!.execSQL("update sourceDB." + LIME.DB_TABLE_IM + " set " + LIME.DB_IM_COLUMN_CODE + "='" + tableName + "'")
-                }
-                // Remove existing IM rows for incoming codes to avoid PK conflicts
-                db!!.execSQL("delete from " + LIME.DB_TABLE_IM + " where " + LIME.DB_IM_COLUMN_CODE + " in (select " + LIME.DB_IM_COLUMN_CODE + " from sourceDB." + LIME.DB_TABLE_IM + ")")
-                // Enumerate columns explicitly and omit `_id` so SQLite assigns fresh
-                // AUTOINCREMENT ids; copying source `_id` values risks PK collisions on
-                // a heavily-used lime.db (caught silently by the outer try/catch).
-                // Mirrors the iOS importFromAttachedDB im-merge column list.
-                db!!.execSQL(
-                    ("insert into " + LIME.DB_TABLE_IM
-                            + " (code, title, desc, keyboard, disable, selkey, endkey, spacestyle) "
-                            + "select code, title, desc, keyboard, disable, selkey, endkey, spacestyle "
-                            + "from sourceDB." + LIME.DB_TABLE_IM)
-                )
-                for (tableName in validTableNames) {
-                    db!!.execSQL(
-                        ("insert into " + LIME.DB_TABLE_IM
-                                + " (code, title, desc) "
-                                + "select ?, ?, ? where not exists (select 1 from " + LIME.DB_TABLE_IM
-                                + " where code=? and title=?)"),
-                        arrayOf<Any?>(
-                            tableName,
-                            LIME.IM_FULL_NAME,
-                            defaultImFullName(tableName, tableName),
-                            tableName,
-                            LIME.IM_FULL_NAME
-                        )
-                    )
-                }
-            }
-
-            // Import related table if requested
-            if (includeRelated) {
-                db!!.execSQL("insert into " + LIME.DB_TABLE_RELATED + " select * from sourceDB." + LIME.DB_TABLE_RELATED)
-            }
-
-            db!!.execSQL("detach database sourceDB")
-        } catch (e: Exception) {
-            Log.e(TAG, "importDb(): Error during import", e)
-            try {
-                db!!.execSQL("detach database sourceDB")
-            } catch (e2: Exception) {
-                // Ignore detach errors
-            }
+            check(!checkDBConnection()) { "無法開啟資料庫" }
+            block(db!!)
         } finally {
             unHoldDBConnection()
         }
     }
 
-    /**
-     * Imports related phrase data from a backup database file.
-     * 
-     * 
-     * This method:
-     * 
-     *  * Deletes all existing related phrase records
-     *  * Attaches the backup database
-     *  * Copies all records from the backup
-     *  * Detaches the backup database
-     * 
-     * 
-     * 
-     * The database connection is held during the operation.
-     * 
-     * @param sourcedbfile The backup database file to import from
-     * 
-     * This is a convenience wrapper for [.importDb]
-     * with includeRelated=true and overwriteExisting=true.
-     */
+    /** 以詞對合併原有關聯詞及學習分數。 */
     fun importDbRelated(sourcedbfile: File?) {
         importDb(sourcedbfile, null, true, true)
     }
@@ -3438,10 +3291,15 @@ open class LimeDB(private val mContext: Context) :
             insertColumns, selectExpressions, targetColumns, sourceColumns,
             LIME.DB_COLUMN_BASESCORE, "COALESCE(${LIME.DB_COLUMN_BASESCORE}, 0)", "0"
         )
-        addMappingImportColumn(
-            insertColumns, selectExpressions, targetColumns, sourceColumns,
-            FIELD_NO_TONE_CODE, FIELD_NO_TONE_CODE, null
-        )
+        if (targetTable == LIME.DB_TABLE_PHONETIC && FIELD_NO_TONE_CODE in targetColumns) {
+            insertColumns.add(FIELD_NO_TONE_CODE)
+            selectExpressions.add("replace(replace(replace(replace(replace(code,'3',''),'4',''),'6',''),'7',''),' ','')")
+        } else {
+            addMappingImportColumn(
+                insertColumns, selectExpressions, targetColumns, sourceColumns,
+                FIELD_NO_TONE_CODE, FIELD_NO_TONE_CODE, null
+            )
+        }
         addMappingImportColumn(
             insertColumns, selectExpressions, targetColumns, sourceColumns,
             LIME.DB_COLUMN_RELATED, LIME.DB_COLUMN_RELATED, null
@@ -3451,7 +3309,7 @@ open class LimeDB(private val mContext: Context) :
             "insert into $targetTable (${insertColumns.joinToString(", ")}) " +
                     "select ${selectExpressions.joinToString(", ")} " +
                     "from sourceDB.$sourceTable " +
-                    "where ${LIME.DB_COLUMN_CODE} is not null and ${LIME.DB_COLUMN_WORD} is not null"
+                    "where code <> '' and word <> ''"
         )
     }
 
@@ -3489,68 +3347,11 @@ open class LimeDB(private val mContext: Context) :
     }
 
 
-    /**
-     * Backs up user-learned records to a backup table.
-     * 
-     * 
-     * This method creates a backup table (table + "_user") containing all
-     * records from the specified table that have a score > 0. The backup table
-     * can be used to restore user data after reloading a mapping file.
-     * 
-     * 
-     * The backup table is created as a copy of the query results, sorted
-     * by score descending.
-     * 
-     * @param table The table name to backup user records from
-     */
+    /** 備份失敗必須傳回呼叫端，以便取消刪除。 */
     fun backupUserRecords(table: String) {
-        if (DEBUG) Log.i(TAG, "backupUserRecords")
-        if (checkDBConnection()) return
-        val backupTableName = table + "_user"
-
-        val selectString = "select * from " + table +
-                " where " + FIELD_WORD + " is not null and " +
-                FIELD_SCORE + " >0 order by " + FIELD_SCORE + " desc"
-        val cursor: Cursor = db!!.rawQuery(selectString, null)
-        val hasUserData = cursor != null && cursor.getCount() > 0
-        if (cursor != null) {
-            cursor.close()
-        }
-
-        // Always drop existing backup table so stale data does not leak between backups
-        val tableCheck: Cursor = db!!.rawQuery(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-            arrayOf<String>(backupTableName)
-        )
-        val tableExists = tableCheck != null && tableCheck.getCount() > 0
-        if (tableCheck != null) {
-            tableCheck.close()
-        }
-        if (tableExists) {
-            try {
-                db!!.execSQL("drop table " + backupTableName)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error removing table " + backupTableName, e)
-            }
-        }
-
-        if (hasUserData) {
-            db!!.execSQL("create table " + backupTableName + " as " + selectString)
-        }
-
-        // Only count if backup table exists (created above or pre-existing)
-        val backupCheck: Cursor = db!!.rawQuery(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-            arrayOf<String>(backupTableName)
-        )
-        val backupExists = backupCheck != null && backupCheck.getCount() > 0
-        if (backupCheck != null) {
-            backupCheck.close()
-        }
-        if (backupExists) {
-            countRecords(backupTableName, null, null)
-        } else {
-            Log.w(TAG, "backupUserRecords(): Backup table not created (no records) for " + table)
+        require(isMappingTable(table))
+        withDatabaseHeld { database ->
+            database.transaction { ImportTables.save(database, table) }
         }
     }
 
@@ -3567,7 +3368,7 @@ open class LimeDB(private val mContext: Context) :
      */
     fun checkBackupTable(table: String?): Boolean {
         if (checkDBConnection()) return false
-        if (table == null || table.isEmpty()) {
+        if (table == null || !isMappingTable(table)) {
             Log.e(TAG, "checkBackupTable(): Table name cannot be null or empty")
             return false
         }
@@ -3660,119 +3461,71 @@ open class LimeDB(private val mContext: Context) :
     }
 
 
-    /**
-     * Imports a text mapping file into the database table.
-     * 
-     * 
-     * This method performs a complete import of a text mapping file (.lime, .cin, or delimited text):
-     * 
-     *  * Reads the file line by line
-     *  * Identifies the delimiter (comma, tab, pipe, or space)
-     *  * Supports .cin format files
-     *  * Parses code, word, score, and basescore
-     *  * Gets basescore from han converter if not provided
-     *  * Inserts records in a transaction for performance
-     *  * Updates IM information (name, source, amount, import date)
-     *  * Configures keyboard layout for the IM
-     * 
-     * 
-     * 
-     * The import operation runs in a background thread and reports progress
-     * through the provided LIMEProgressListener. The database connection is held
-     * during import to prevent concurrent access.
-     * 
-     * 
-     * Supported file formats:
-     * 
-     *  * Text files with delimiters: comma, tab, pipe (|), or space
-     *  * .cin format files (CIN input method format)
-     *  * .lime format files
-     * 
-     * 
-     * 
-     * File format: code[delimiter]word[delimiter]score[delimiter]basescore
-     * 
-     * @param table The table name to import data into (must be valid)
-     * @param progressListener Listener for progress updates and completion notification.
-     * Can be null if progress reporting is not needed.
-     * @throws IllegalStateException if filename is not set via setFilename()
-     */
+    /** 非同步匯入文字字庫。成功時才送出完成通知，中斷或失敗時只送出錯誤通知。 */
+    @JvmOverloads
     @Synchronized
-    fun importTxtTable(table: String, progressListener: LIMEProgressListener?) {
-        if (DEBUG) Log.i(TAG, "importTxtTable()")
-        //Jeremy '12,5,1 !checkDBConnection() when db is restoring or replaced.
-        if (checkDBConnection()) {
-            if (progressListener != null) {
-                progressListener.onError(-1, "Database is not available. Please try to do it later")
-            }
+    fun importTxtTable(
+        table: String,
+        progressListener: LIMEProgressListener?,
+        keepLearned: Boolean = false,
+        source: File? = filename
+    ) {
+        if (source == null || !source.isFile || importThread?.isAlive == true ||
+            (!isMappingTable(table) && table != LIME.DB_TABLE_RELATED)) {
+            progressListener?.onError(-1, mContext.getString(R.string.error_import_db))
             return
         }
-
-        // Validate table name
-        if (!isValidTableName(table)) {
-            Log.e(TAG, "importTxtTable(): Invalid table name: " + table)
-            if (progressListener != null) {
-                progressListener.onError(-1, "Invalid table name: " + table)
-            }
-            return
-        }
-
         finish = false
         progressPercentageDone = 0
-        this@LimeDB.countImported = 0
-        if (importThread != null) {
-            //threadAborted = true;
-            while (importThread!!.isAlive()) {
-                Log.d(TAG, "loadFile():waiting for last loading loadingMappingThread stopped...")
-                SystemClock.sleep(SLEEP_DELAY_100_MS.toLong())
+        countImported = 0
+        threadAborted = false
+        val worker = Thread {
+            try {
+                readTextTable(table, source, keepLearned, progressListener)
+                invalidateImportedData()
+                progressPercentageDone = LIME.PROGRESS_COMPLETE_PERCENT
+                finish = true
+            } catch (e: Exception) {
+                countImported = 0
+                Log.e(TAG, "文字字庫匯入失敗", e)
+                progressListener?.onError(-1, mContext.getString(R.string.error_import_db))
+                return@Thread
             }
-            importThread = null
+            progressListener?.onPostExecute(true, null, 0)
         }
+        importThread = worker
+        worker.start()
+    }
 
-        importThread = object : Thread() {
-            override fun run() {
-                var delimiter_symbol = ""
+    private fun openText(source: File) =
+        InputStreamReader(source.inputStream(), StandardCharsets.UTF_8.newDecoder()).buffered()
 
-                // Reset Database Table		
-                //SQLiteDatabase db = getSqliteDb(false);
-                if (DEBUG) Log.i(TAG, "importTxtTable loadingMappingThread starting...")
-
-
-                try {
-                    if (countRecords(table, null, null) > 0) db!!.delete(table, null, null)
-
+    private fun readTextTable(
+        table: String, filename: File, keepLearned: Boolean, progressListener: LIMEProgressListener?
+    ) {
+        val isCinFormat = filename.extension.equals("cin", true)
+        val isRelatedTable = table == LIME.DB_TABLE_RELATED
+        val delimiter_symbol = if (isCinFormat) "" else openText(filename).useLines { lines ->
+            identifyDelimiter(lines.filter { it.isNotBlank() && !it.trimStart().startsWith("#") }
+                .take(100).toMutableList())
+        }
+        val interval = progressListener?.progressInterval() ?: 500L
+        var lastProgress = SystemClock.elapsedRealtime()
+        withDatabaseHeld { database ->
+            database.transaction {
+                if (isRelatedTable) {
+                    ImportTables.saveRelated(database)
+                } else {
+                    if (keepLearned) ImportTables.save(database, table)
+                    database.delete(table, null, null)
+                    database.delete(LIME.DB_TABLE_IM, "code=?", arrayOf(table))
                     if (table == LIME.DB_TABLE_PHONETIC) {
-                        if (DEBUG) Log.i(TAG, "loadfile(), build code3r index.")
-                        // Drop existing index before creating to avoid "index already exists" error
-                        try {
-                            db!!.execSQL("DROP INDEX IF EXISTS phonetic_idx_code3r")
-                        } catch (e: Exception) {
-                            Log.d(TAG, "Index might not exist, continuing...")
-                        }
-                        mLIMEPref.setParameter("checkLDPhonetic", "doneV2")
-                        db!!.execSQL("CREATE INDEX phonetic_idx_code3r ON phonetic(code3r)")
+                        database.execSQL("CREATE INDEX IF NOT EXISTS phonetic_idx_code3r ON phonetic(code3r)")
                     }
-                } catch (e1: Exception) {
-                    Log.e(TAG, "Error in database operation", e1)
-                }
-
-
-                resetImConfig(table)
-                var isCinFormat = false
-                val isRelatedTable = table == LIME.DB_TABLE_RELATED
-
-                // Check if filename is null
-                if (filename == null) {
-                    Log.e(TAG, "importTxtTable: filename is null")
-                    if (progressListener != null) {
-                        progressListener.onError(-1, "Source file is not specified.")
-                    }
-                    return
                 }
 
                 var version = ""
                 var imname = ""
-                var line: String?
                 var endkey = ""
                 var limeendkey = ""
                 var selkey = ""
@@ -3783,82 +3536,17 @@ open class LimeDB(private val mContext: Context) :
                 var imkeysHeader = ""
                 var imkeynamesHeader = ""
 
-
-                // Check if source file is .cin format
-                if (filename!!.getName().lowercase().endsWith(".cin")) {
-                    isCinFormat = true
-                }
-
-                // Base on first 100 line to identify the Delimiter
-                try {
-                    // Prepare Source File
-                    val fr = FileReader(filename)
-                    val buf = BufferedReader(fr)
-                    var i = 0
-                    val maxLinesToProcess = 100 // Maximum lines to process in a batch
-                    val templist: MutableList<String> = ArrayList<String>()
-                    while ((buf.readLine().also { line = it }) != null
-                        && !isCinFormat
-                    ) {
-                        if (line!!.trim { it <= ' ' }.isEmpty() || line!!.trim { it <= ' ' }
-                                .startsWith("#")) {
-                            continue
-                        }
-                        templist.add(line)
-                        if (i >= maxLinesToProcess) {
-                            break
-                        } else {
-                            i++
-                        }
-                    }
-                    delimiter_symbol = identifyDelimiter(templist)
-                    templist.clear()
-                    buf.close()
-                    fr.close()
-                } catch (e: Exception) {
-                    Log.e(TAG, "Source file reading error", e)
-                    if (progressListener != null) {
-                        progressListener.onError(-1, "Source file reading error.")
-                    }
-                }
-
-                // Check if file exists before proceeding
-                if (filename == null || !filename!!.exists()) {
-                    Log.e(
-                        TAG,
-                        "importTxtTable(): File does not exist: " + (if (filename != null) filename!!.getAbsolutePath() else "null")
-                    )
-                    if (progressListener != null) {
-                        progressListener.onError(-1, "Source file does not exist.")
-                    }
-                    // Don't hold database connection if file doesn't exist
-                    return
-                }
-
-                //HashSet<String> codeList = new HashSet<>();
-
-                //db = getSqliteDb(false);
-
-                //Jeremy '12,4,10 db will locked after beginTransaction();
-
-                //Jeremy '15,5,23 new database on hold mechanism.
-                holdDBConnection()
-                db!!.beginTransaction()
-
-                try {
-                    // Prepare Source File
+                openText(filename).use { buf ->
                     progressStatus = mContext.getString(R.string.l3_database_loading)
-                    val fileLength = filename!!.length()
-                    var processedLength: Long = 0
-                    val fr = FileReader(filename)
-                    val buf = BufferedReader(fr)
-                    var firstline = true
+                    val fileLength = filename.length()
+                    var processedLength = 0L
                     var inChardefBlock = false
                     var inKeynameBlock = false
 
-                    //String precode = "";
-                    while ((buf.readLine().also { line = it }) != null && !threadAborted) {
-                        processedLength += (line!!.toByteArray().size + 2).toLong() // +2 for the eol mark.
+                    while (!threadAborted && !Thread.currentThread().isInterrupted) {
+                        var line = buf.readLine() ?: break
+                        if (processedLength == 0L) line = line.removePrefix("\uFEFF")
+                        processedLength += line.toByteArray().size + 2L
                         progressPercentageDone =
                             (processedLength.toFloat() / fileLength.toFloat() * LIME.PROGRESS_COMPLETE_PERCENT).toInt()
                         progressStatus =
@@ -3869,6 +3557,11 @@ open class LimeDB(private val mContext: Context) :
                         //	Log.i(TAG, "loadFile():loadFile()"+ progressPercentageDone +"% processed"
                         //			+ ". processedLength:" + processedLength + ". fileLength:" + fileLength + ", threadAborted=" + threadAborted);
                         if (progressPercentageDone > 99) progressPercentageDone = 99
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastProgress >= interval) {
+                            progressListener?.onProgress(progressPercentageDone.toLong(), 0, progressStatus)
+                            lastProgress = now
+                        }
 
                         if (delimiter_symbol == " " && !line.contains(delimiter_symbol)) {
                             continue
@@ -3933,6 +3626,9 @@ open class LimeDB(private val mContext: Context) :
                             }
                             if (bChardef && bEnd
                             ) {
+                                inChardefBlock = false
+                                // 仍需讀完檔案，確認尾端也是合法 UTF-8。
+                                while (buf.readLine() != null) check(!threadAborted && !Thread.currentThread().isInterrupted)
                                 break
                             }
                             // Skip .cin comment lines (lines starting with '#').
@@ -3944,27 +3640,6 @@ open class LimeDB(private val mContext: Context) :
                             }
                         }
 
-                        // Check if file contain BOM MARK at file header
-                        if (firstline) {
-                            val srcstring = line.toByteArray()
-                            if (srcstring.size > 3) {
-                                if (srcstring[0].toInt() == -17 && srcstring[1].toInt() == -69 && srcstring[2].toInt() == -65) {
-                                    val tempstring = ByteArray(srcstring.size - 3)
-                                    //int a = 0;
-                                    System.arraycopy(
-                                        srcstring,
-                                        3,
-                                        tempstring,
-                                        0,
-                                        srcstring.size - 3
-                                    )
-                                    line = String(tempstring)
-                                }
-                            }
-                            firstline = false
-                        } else if (line!!.trim { it <= ' ' }.isEmpty()) {
-                            continue
-                        }
                         if (!isCinFormat && line!!.trim { it <= ' ' }.startsWith("#")) {
                             continue
                         }
@@ -4010,134 +3685,22 @@ open class LimeDB(private val mContext: Context) :
                                 continue
                             }
 
-                            // Handle related table import format: pword|cword|basescore|userscore
-                            if (isRelatedTable && delimiter_symbol == "|") {
-                                try {
-                                    val parts =
-                                        splitEscapedFields(line!!, delimiter_symbol, escapedFormat)
-                                    if (parts.size >= 4) {
-                                        val pword = parts.get(0)!!.trim { it <= ' ' }
-                                        val cword = parts.get(1)!!.trim { it <= ' ' }
-                                        var basescore = 0
-                                        var userscore = 0
-
-                                        try {
-                                            basescore = parts.get(2)!!.trim { it <= ' ' }.toInt()
-                                        } catch (e: NumberFormatException) {
-                                            if (DEBUG) Log.e(
-                                                TAG,
-                                                "Error parsing basescore from line: " + line,
-                                                e
-                                            )
-                                        }
-
-                                        try {
-                                            userscore = parts.get(3)!!.trim { it <= ' ' }.toInt()
-                                        } catch (e: NumberFormatException) {
-                                            if (DEBUG) Log.e(
-                                                TAG,
-                                                "Error parsing userscore from line: " + line,
-                                                e
-                                            )
-                                        }
-
-                                        if (!pword.isEmpty() && !cword.isEmpty()) {
-                                            val cv = ContentValues()
-                                            cv.put(LIME.DB_RELATED_COLUMN_PWORD, pword)
-                                            cv.put(LIME.DB_RELATED_COLUMN_CWORD, cword)
-                                            cv.put(LIME.DB_RELATED_COLUMN_BASESCORE, basescore)
-                                            cv.put(LIME.DB_RELATED_COLUMN_USERSCORE, userscore)
-                                            val insertResult: Long = db!!.insert(table, null, cv)
-                                            if (insertResult != -1L) {
-                                                this@LimeDB.countImported++
-                                            } else {
-                                                if (DEBUG) Log.w(
-                                                    TAG,
-                                                    "Failed to insert related record: " + pword + "|" + cword
-                                                )
-                                            }
-                                        }
-                                        continue  // Skip regular parsing for related table
-                                    } else if (parts.size == 3) {
-                                        // Legacy format: pword+cword|basescore|userscore (backward compatibility)
-                                        val pwordCword = parts.get(0)!!.trim { it <= ' ' }
-                                        var basescore = 0
-                                        var userscore = 0
-
-                                        try {
-                                            basescore = parts.get(1)!!.trim { it <= ' ' }.toInt()
-                                        } catch (e: NumberFormatException) {
-                                            if (DEBUG) Log.e(
-                                                TAG,
-                                                "Error parsing basescore from line: " + line,
-                                                e
-                                            )
-                                        }
-
-                                        try {
-                                            userscore = parts.get(2)!!.trim { it <= ' ' }.toInt()
-                                        } catch (e: NumberFormatException) {
-                                            if (DEBUG) Log.e(
-                                                TAG,
-                                                "Error parsing userscore from line: " + line,
-                                                e
-                                            )
-                                        }
-
-
-                                        // Try to split pword+cword: heuristic - try first 1-2 characters as pword
-                                        // This is not perfect but handles common cases
-                                        var pword = ""
-                                        var cword = ""
-
-                                        if (!pwordCword.isEmpty()) {
-                                            val relatedWords: Array<String> =
-                                                splitLeadingCodePoint(pwordCword)
-                                            pword = relatedWords[0]
-                                            cword = relatedWords[1]
-                                            // If cword is empty or too short, try 2 characters for pword
-                                            if (cword.isEmpty() && pwordCword.length > 2) {
-                                                val end = pwordCword.offsetByCodePoints(
-                                                    0,
-                                                    min(
-                                                        2,
-                                                        pwordCword.codePointCount(
-                                                            0,
-                                                            pwordCword.length
-                                                        )
-                                                    )
-                                                )
-                                                pword = pwordCword.substring(0, end)
-                                                cword = pwordCword.substring(end)
-                                            }
-                                        }
-
-                                        if (!pword.isEmpty() && !cword.isEmpty()) {
-                                            val cv = ContentValues()
-                                            cv.put(LIME.DB_RELATED_COLUMN_PWORD, pword)
-                                            cv.put(LIME.DB_RELATED_COLUMN_CWORD, cword)
-                                            cv.put(LIME.DB_RELATED_COLUMN_BASESCORE, basescore)
-                                            cv.put(LIME.DB_RELATED_COLUMN_USERSCORE, userscore)
-                                            val insertResult: Long = db!!.insert(table, null, cv)
-                                            if (insertResult != -1L) {
-                                                this@LimeDB.countImported++
-                                            } else {
-                                                if (DEBUG) Log.w(
-                                                    TAG,
-                                                    "Failed to insert related record (legacy format): " + pwordCword
-                                                )
-                                            }
-                                        }
-                                        continue  // Skip regular parsing for related table
-                                    }
-                                } catch (e: Exception) {
-                                    if (DEBUG) Log.e(
-                                        TAG,
-                                        "Error parsing related table line: " + line,
-                                        e
-                                    )
-                                    continue
-                                }
+                            if (isRelatedTable) {
+                                val parts = splitEscapedFields(line, delimiter_symbol, escapedFormat)
+                                require(parts.size >= 3) { "關聯詞欄位不足" }
+                                val legacy = parts.size == 3
+                                val pair = if (legacy) splitLeadingCodePoint(parts[0]?.trim())
+                                           else arrayOf(parts[0]!!.trim(), parts[1]!!.trim())
+                                if (pair.any { it.isEmpty() }) continue
+                                val base = if (legacy) 1 else 2
+                                val values = ContentValues()
+                                values.put(LIME.DB_RELATED_COLUMN_PWORD, pair[0])
+                                values.put(LIME.DB_RELATED_COLUMN_CWORD, pair[1])
+                                values.put(LIME.DB_RELATED_COLUMN_BASESCORE, parts[base]?.trim()?.toIntOrNull() ?: 0)
+                                values.put(LIME.DB_RELATED_COLUMN_USERSCORE, parts[base + 1]?.trim()?.toIntOrNull() ?: 0)
+                                database.insertOrThrow(table, null, values)
+                                countImported++
+                                continue
                             }
 
                             var source_score = 0
@@ -4289,45 +3852,27 @@ open class LimeDB(private val mContext: Context) :
                                     source_basescore = getBaseScore(word)
                                 }
                                 cv.put(FIELD_BASESCORE, source_basescore)
-                                db!!.insert(table, null, cv)
+                                database.insertOrThrow(table, null, cv)
                             }
                         } catch (e: StringIndexOutOfBoundsException) {
-                            if (DEBUG) Log.e(TAG, "String index out of bounds", e)
+                            throw IllegalArgumentException("字庫格式錯誤", e)
                         }
                     }
 
-                    buf.close()
-                    fr.close()
-
-                    db!!.setTransactionSuccessful()
-                } catch (e: Exception) {
-                    setImConfig(table, "amount", "0")
-                    setImConfig(table, "source", "Failed!!!")
-                    Log.e(TAG, "Error in database operation", e)
-                    if (progressListener != null) {
-                        progressListener.onError(-1, "Table file import failed!")
-                    }
-                } finally {
-                    if (DEBUG) Log.i(TAG, "loadfile(): main import loop final section")
-                    db!!.endTransaction()
-                    //mLIMEPref.holdDatabaseCoonection(false); // Jeremy '12,4,10 reset mapping_loading status
-                    unHoldDBConnection()
+                    require(!inChardefBlock && countImported > 0) { "字庫內容不完整或沒有可匯入的字詞" }
                 }
-
-                // Fill IM information into the IM Table
-                if (!threadAborted && filename != null) {
-                    progressPercentageDone = LIME.PROGRESS_COMPLETE_PERCENT
-                    finish = true
-
-                    mLIMEPref.setParameter("_table", "")
-
-                    setImConfig(table, "source", filename!!.getName())
+                check(!threadAborted && !Thread.currentThread().isInterrupted) { "匯入已取消" }
+                if (isRelatedTable) {
+                    ImportTables.restoreRelated(database)
+                } else {
+                    if (keepLearned) ImportTables.restore(database, table)
+                    setImConfig(table, "source", filename.name)
                     if (version.isEmpty()) {
-                        version = filename!!.getName()
+                        version = filename.name
                     }
                     setImConfig(table, "version", version)
                     if (imname.isEmpty()) {
-                        setImConfig(table, "name", defaultImFullName(table, filename!!.getName()))
+                        setImConfig(table, "name", defaultImFullName(table, filename.name))
                     } else {
                         setImConfig(table, "name", imname)
                     }
@@ -4347,7 +3892,7 @@ open class LimeDB(private val mContext: Context) :
                     )
 
                     // If user download from LIME Default IM SET then fill in related information
-                    if (filename!!.getName() == "phonetic.lime" || filename!!.getName() == "phonetic_adv.lime") {
+                    if (filename.name == "phonetic.lime" || filename.name == "phonetic_adv.lime") {
                         setImConfig(LIME.DB_TABLE_PHONETIC, "selkey", "123456789")
                         setImConfig(
                             LIME.DB_TABLE_PHONETIC,
@@ -4365,7 +3910,7 @@ open class LimeDB(private val mContext: Context) :
                             "ㄝ|ㄦ|ㄡ|ㄥ|ㄢ|ㄅ|ㄉ|ˇ|ˋ|ㄓ|ˊ|˙|ㄚ|ㄞ|ㄤ|ㄇ|ㄖ|ㄏ|ㄎ|ㄍ|ㄑ|ㄕ|ㄘ|ㄛ|ㄨ|ㄜ|ㄠ|ㄩ|ㄙ|ㄟ|ㄣ|ㄆ|ㄐ|ㄋ|ㄔ|ㄧ|ㄒ|ㄊ|ㄌ|ㄗ|ㄈ|、|「|」|＼|＝|，|。|？|：|；|『|』|│|～|！|＠|＃|＄|％|︿|＆|＊|（|）|－|＋"
                         )
                     }
-                    if (filename!!.getName() == "array.lime") {
+                    if (filename.name == "array.lime") {
                         setImConfig(LIME.DB_TABLE_ARRAY, "selkey", "1234567890")
                         setImConfig(
                             LIME.DB_TABLE_ARRAY,
@@ -4473,36 +4018,11 @@ open class LimeDB(private val mContext: Context) :
                     }
                     setIMConfigKeyboard(table, kConfig!!.getDescription(), kConfig.code)
                 }
-
-                //finishing
+                check(!threadAborted && !Thread.currentThread().isInterrupted) { "匯入已取消" }
             }
         }
-
-
-        val reportProgressThread: Thread = object : Thread() {
-            override fun run() {
-                if (progressListener == null) {
-                    // If no progress listener, just wait for loading thread to complete
-                    while (importThread!!.isAlive()) {
-                        SystemClock.sleep(SLEEP_DELAY_100_MS.toLong())
-                    }
-                    return
-                }
-
-                val interval = progressListener.progressInterval()
-                while (importThread!!.isAlive()) {
-                    SystemClock.sleep(interval)
-                    progressListener.onProgress(progressPercentageDone.toLong(), 0, progressStatus)
-                }
-                progressPercentageDone = 100
-                progressListener.onPostExecute(true, null, 0)
-            }
-        }
-
-
-        threadAborted = false
-        importThread!!.start()
-        reportProgressThread.start()
+        mLIMEPref.setParameter("_table", "")
+        if (table == LIME.DB_TABLE_PHONETIC) mLIMEPref.setParameter("checkLDPhonetic", "doneV2")
     }
 
 
@@ -4711,34 +4231,17 @@ open class LimeDB(private val mContext: Context) :
         code: String?,
         word: String?
     ): Mapping? {
-        var code = code
-        if (DEBUG) Log.i(TAG, "isMappingExistOnDB(), code = '" + code + "'")
         var munit: Mapping? = null
-        if (code != null && !code.trim { it <= ' ' }.isEmpty()) {
-            val cursor: Cursor?
-            // Process the escape characters of query
-            code = code.replace("'".toRegex(), "''")
-            if (word == null || word.trim { it <= ' ' }.isEmpty()) {
-                cursor = db.query(
-                    table, null, (FIELD_CODE + " = '"
-                            + code + "'"), null, null, null, null, null
-                )
+        if (!code.isNullOrBlank()) {
+            val cursor = if (word.isNullOrBlank()) {
+                db.query(table, null, "code=?", arrayOf(code), null, null, null)
             } else {
-                cursor = db.query(
-                    table, null, (FIELD_CODE + " = '"
-                            + code + "'" + " AND " + FIELD_WORD + " = '"
-                            + word + "'"), null, null, null, null, null
-                )
+                db.query(table, null, "code=? AND word=?", arrayOf(code, word), null, null, null)
             }
             if (cursor != null) {
                 if (cursor.moveToFirst()) {
                     munit = Mapping()
-
-                    //int idColumn = cursor.getColumnIndex(FIELD_ID);
-                    //int codeColumn = cursor.getColumnIndex(FIELD_CODE);
-                    //int wordColumn = cursor.getColumnIndex(FIELD_WORD);
-                    //int scoreColumn = cursor.getColumnIndex(FIELD_SCORE);
-                    //int relatedColumn = cursor.getColumnIndex(FIELD_RELATED);
+                    munit.setId(getCursorString(cursor, FIELD_ID))
                     munit.setCode(getCursorString(cursor, FIELD_CODE))
                     munit.setWord(getCursorString(cursor, FIELD_WORD))
                     munit.setScore(getCursorInt(cursor, FIELD_SCORE))
@@ -6157,6 +5660,7 @@ open class LimeDB(private val mContext: Context) :
             Log.e(TAG, "addRecord(): Invalid table name: " + table)
             return -1
         }
+        if (Thread.currentThread() === importThread) return db!!.insertOrThrow(table, null, values)
         try {
             return db!!.insert(table, null, values)
         } catch (e: Exception) {
@@ -6185,6 +5689,7 @@ open class LimeDB(private val mContext: Context) :
             Log.e(TAG, "deleteRecord(): Invalid table name: " + table)
             return -1
         }
+        if (Thread.currentThread() === importThread) return db!!.delete(table, whereClause, whereArgs)
 
         try {
             return db!!.delete(table, whereClause, whereArgs)
@@ -6222,6 +5727,11 @@ open class LimeDB(private val mContext: Context) :
         }
 
         try {
+            if (table == LIME.DB_TABLE_PHONETIC && values?.containsKey(FIELD_CODE) == true) {
+                val updated = ContentValues(values)
+                updated.put(FIELD_NO_TONE_CODE, values.getAsString(FIELD_CODE)?.replace(Regex("[ 3467]"), ""))
+                return db!!.update(table, updated, whereClause, whereArgs)
+            }
             return db!!.update(table, values, whereClause, whereArgs)
         } catch (e: Exception) {
             Log.e(TAG, "Error updating record in table: " + table, e)
@@ -6603,31 +6113,25 @@ open class LimeDB(private val mContext: Context) :
     //
     //        return record;
     //    }
-    /**
-     * Holds the database connection to prevent concurrent access during maintenance.
-     * 
-     * 
-     * When the database is on hold, queries will show a toast message and wait
-     * until the hold is released. This prevents corruption during operations like
-     * file loading or backup/restore.
-     * 
-     * 
-     * Must be paired with [.unHoldDBConnection] to release the hold.
-     */
+    /** 全部實例共用連線，只有取得鎖定的執行緒可在維護期間存取。 */
     fun holdDBConnection() {
-        isDatabaseOnHold = true
+        synchronized(Companion) {
+            check(maintenanceOwner == null) { "已有其他資料庫作業進行中" }
+            maintenanceOwner = Thread.currentThread()
+        }
     }
 
-    /**
-     * Releases the database connection hold.
-     * 
-     * 
-     * Allows normal database operations to resume after maintenance is complete.
-     */
+    private fun heldByAnotherThread(): Boolean {
+        val owner = maintenanceOwner
+        return owner != null && owner !== Thread.currentThread()
+    }
+
     fun unHoldDBConnection() {
-        isDatabaseOnHold = false
+        synchronized(Companion) {
+            check(!heldByAnotherThread()) { "無法解除其他執行緒的資料庫鎖定" }
+            maintenanceOwner = null
+        }
     }
-
 
     /**
      * Gets all records from a backup table.
@@ -6677,130 +6181,19 @@ open class LimeDB(private val mContext: Context) :
         }
     }
 
-    /**
-     * Restores user-learned records from a backup table to the main table.
-     * 
-     * 
-     * This method retrieves all records from a backup table (typically named
-     * "{tableName}_user") and restores them to the main mapping table by calling
-     * [.addOrUpdateMappingRecord] for each record.
-     * 
-     * 
-     * This method is used when restoring user preferences from backup tables
-     * during database import operations. The backup table must exist and contain
-     * records for the restoration to proceed.
-     * 
-     * 
-     * The method performs the following operations:
-     * 
-     *  * Validates the table name
-     *  * Constructs the backup table name (table + "_user")
-     *  * Counts records in the backup table
-     *  * If records exist, retrieves all records from the backup table
-     *  * Restores each record to the main table using addOrUpdateMappingRecord
-     * 
-     * 
-     * @param table The base table name to restore records to (e.g., "cj", "phonetic")
-     * @return The number of records restored, or 0 if no records to restore or error
-     */
+    /** 舊版的獨立還原入口也要保證整批還原或保留原備份。 */
     open fun restoreUserRecords(table: String?): Int {
-        if (DEBUG) Log.i(TAG, "restoreUserRecords")
-        if (checkDBConnection()) return 0
-
-        if (table == null || table.isEmpty()) {
-            Log.e(TAG, "restoreUserRecords(): Table name cannot be null or empty")
-            return 0
-        }
-
-        if (!isValidTableName(table)) {
-            Log.e(TAG, "restoreUserRecords(): Invalid table name: " + table)
-            return 0
-        }
-
-        val backupTableName = table + "_user"
-
-        try {
-            // Check if backup table exists before counting records
-            val tableCheck: Cursor = db!!.rawQuery(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-                arrayOf<String>(backupTableName)
-            )
-            val tableExists = tableCheck != null && tableCheck.getCount() > 0
-            if (tableCheck != null) {
-                tableCheck.close()
+        if (table == null || !isMappingTable(table) || checkDBConnection()) return 0
+        return try {
+            var count = 0
+            withDatabaseHeld { database ->
+                count = database.transaction { ImportTables.restore(database, table) }
             }
-
-            if (!tableExists) {
-                if (DEBUG) {
-                    Log.i(
-                        TAG,
-                        "restoreUserRecords(): Backup table does not exist: " + backupTableName
-                    )
-                }
-                return 0
-            }
-
-
-            // Count records in backup table
-            val userRecordsCount = countRecords(backupTableName, null, null)
-            if (userRecordsCount == 0) {
-                if (DEBUG) {
-                    Log.i(
-                        TAG,
-                        "restoreUserRecords(): No records to restore from " + backupTableName
-                    )
-                }
-                return 0
-            }
-
-
-            // Get all records from backup table
-            val cursorbackup = getBackupTableRecords(backupTableName)
-            if (cursorbackup == null) {
-                Log.e(
-                    TAG,
-                    "restoreUserRecords(): Failed to get backup table records from " + backupTableName
-                )
-                return 0
-            }
-
-
-            // Convert cursor to list of records (cursor closed by recordListFromCursor)
-            val backuplist = recordListFromCursor(cursorbackup)
-
-
-            if (backuplist.isEmpty()) {
-                if (DEBUG) {
-                    Log.i(TAG, "restoreUserRecords(): Backup list is empty")
-                }
-                return 0
-            }
-
-
-            // Restore each record
-            var restoredCount = 0
-            for (w in backuplist) {
-                if (w != null && w.getCode() != null && w.getWord() != null) {
-                    addOrUpdateMappingRecord(table, w.getCode()!!, w.getWord()!!, w.getScore())
-                    restoredCount++
-                }
-            }
-
-            if (DEBUG) {
-                Log.i(
-                    TAG,
-                    "restoreUserRecords(): Restored " + restoredCount + " records from " + backupTableName + " to " + table
-                )
-            }
-
-            return restoredCount
+            if (count > 0) invalidateImportedData()
+            count
         } catch (e: Exception) {
-            Log.e(
-                TAG,
-                "restoreUserRecords(): Error restoring user records from " + backupTableName,
-                e
-            )
-            return 0
+            Log.e(TAG, "還原學習記錄失敗", e)
+            0
         }
     }
 
@@ -6973,15 +6366,29 @@ open class LimeDB(private val mContext: Context) :
      * learned mappings and related phrases.
      */
     fun restoredToDefault() {
-        if (DEBUG) Log.i(TAG, "restoredToDefault")
-
-        if (db != null) db!!.close()
-
-        val dbFile = mContext.getDatabasePath(LIME.DATABASE_NAME)
-        if (dbFile.exists() && !dbFile.delete()) Log.w(TAG, "Failed to delete database file")
-        LIMEUtilities.copyRAWFile(mContext.getResources().openRawResource(R.raw.lime), dbFile)
-        openDBConnection(true)
-        ensureCurrentDatabase()
+        val live = mContext.getDatabasePath(LIME.DATABASE_NAME)
+        holdDBConnection()
+        try {
+            val copy = File.createTempFile("lime-default", ".db", live.parentFile)
+            try {
+                mContext.resources.openRawResource(R.raw.lime).use { input ->
+                    copy.outputStream().use { input.copyTo(it) }
+                }
+                LimeDatabaseFile.prepareRestore(copy, this)
+                close()
+                try {
+                    LimeDatabaseFile.replace(copy, live)
+                } finally {
+                    check(openDBConnection(true)) { "無法開啟資料庫" }
+                }
+                ensureCurrentDatabase()
+                invalidateImportedData()
+            } finally {
+                copy.delete()
+            }
+        } finally {
+            unHoldDBConnection()
+        }
 
         if (hanConverter != null) hanConverter!!.close()
 
@@ -7022,9 +6429,8 @@ open class LimeDB(private val mContext: Context) :
             return text.substring(begin, end)
         }
 
-        private var db: SQLiteDatabase? =
-            null //Jeremy '12,5,1 add static modifier. Shared db instance for dbserver and searchserver
-        private const val DATABASE_VERSION = 104
+        @Volatile private var db: SQLiteDatabase? = null
+        internal const val DATABASE_VERSION = 104
         private const val EMOJI_DATA_VERSION = "17.0"
 
         // Scored English dictionary payload (docs/ENG_AUTO_COMPLETION.md). Self-versioned via
@@ -7038,16 +6444,11 @@ open class LimeDB(private val mContext: Context) :
 
         //Jeremy '15, 6, 1 between search clause without using related column for better sorting order.
         //private final static Boolean fuzzySearch = false;
-        // hold database connection when database is in maintainable. Jeremy '15,5,23
+        @Volatile private var maintenanceOwner: Thread? = null
+
         @get:JvmName("getDatabaseOnHoldProperty")
-        var isDatabaseOnHold: Boolean = false
-            /**
-             * Checks if the database connection is currently on hold.
-             * 
-             * @return true if database is on hold (maintenance in progress), false otherwise
-             */
-            get() = field
-            private set
+        val isDatabaseOnHold: Boolean
+            get() = maintenanceOwner != null
 
         //Jeremy '11,8,5
         private const val INITIAL_RESULT_LIMIT = "15"
@@ -7072,7 +6473,7 @@ open class LimeDB(private val mContext: Context) :
          */
         //private final static int BETWEEN_SEARCH_WAY_BACK_LEVELS = 5; //Jeremy '15,6,30
         @get:JvmName("getCodeDualMappedProperty")
-        var isCodeDualMapped: Boolean = false
+        @Volatile var isCodeDualMapped: Boolean = false
             private set
 
         @JvmStatic

@@ -510,8 +510,8 @@ open class CandidateView @Suppress("deprecation") constructor(
             mPopupCandidateView = popupCandidate
         }
 
-        if (mSuggestions!!.isEmpty()) return
-
+        val suggestions = synchronized(this) { mSuggestions?.toList() }
+        if (suggestions.isNullOrEmpty()) return
 
         mCandidatePopupWindow!!.setContentView(mCandidatePopupContainer)
         val offsetOnScreen = IntArray(2)
@@ -526,8 +526,14 @@ open class CandidateView @Suppress("deprecation") constructor(
         val availableSpaceBelow = mScreenHeight - offsetOnScreen[1] - candidateViewHeight
 
         val myHeight = getHeight()
-        mPopupCandidateView!!.setSuggestions(mSuggestions?.filterNotNull())
-        mPopupCandidateView!!.prepareLayout()
+        var container = parent
+        while (container != null && container !is CandidateInInputViewContainer) {
+            container = container.parent
+        }
+        val keyboard = container as? CandidateInInputViewContainer
+        val popupWidth = keyboard?.width?.takeIf { it > 0 } ?: mScreenWidth
+        mPopupCandidateView!!.mScreenWidth = popupWidth
+        mPopupCandidateView!!.setSuggestions(suggestions)
 
         mPopupCandidateView!!.measure(
             MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
@@ -567,9 +573,9 @@ open class CandidateView @Suppress("deprecation") constructor(
 
         if (mCandidatePopupWindow!!.isShowing()) {
             if (DEBUG) Log.i(TAG, "doUpdateCandidatePopup(),mCandidatePopup.isShowing ")
-            mCandidatePopupWindow!!.update(mScreenWidth, popHeight)
+            mCandidatePopupWindow!!.update(popupWidth, popHeight)
         } else {
-            mCandidatePopupWindow!!.setWidth(mScreenWidth)
+            mCandidatePopupWindow!!.setWidth(popupWidth)
             mCandidatePopupWindow!!.setHeight(popHeight)
             // Bottom-positioned popup covers the soft keyboard when present and pins to screen bottom
             // when physical key events hide the soft keyboard.
@@ -590,6 +596,8 @@ open class CandidateView @Suppress("deprecation") constructor(
             )
         )
 
+        // 向下覆蓋鍵盤時，讓最後一列能捲到導覽列上方。
+        mPopupScrollView!!.setPadding(0, 0, 0, if (expandUpward) 0 else keyboard?.paddingBottom ?: 0)
         mPopupScrollView!!.setLayoutParams(
             popupFrameContentLayoutParams(popHeight)
         )
@@ -1629,6 +1637,7 @@ open class CandidateView @Suppress("deprecation") constructor(
     }
 
 
+    @Synchronized
     open fun clear() {
         if (DEBUG) Log.i(TAG, "clear()")
         mDictationState = DictationState.IDLE
@@ -1891,6 +1900,7 @@ open class CandidateView @Suppress("deprecation") constructor(
         } else return false
     }
 
+    @Synchronized
     fun showDictationStatus(state: DictationState?, text: String?) {
         mDictationState = if (state == null) DictationState.IDLE else state
         mDictationText = if (text == null) "" else text

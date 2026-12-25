@@ -34,8 +34,6 @@ import android.widget.Toast
 import java.util.ArrayList
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
-import java.util.HashMap
-import java.util.Iterator
 import java.util.LinkedList
 import java.util.Locale
 import java.util.Stack
@@ -48,6 +46,8 @@ import net.toload.main.hd.global.LIME
 import net.toload.main.hd.global.LIMEPreferenceManager
 import net.toload.main.hd.global.LIMEUtilities
 import net.toload.main.hd.limedb.LimeDB
+import net.toload.main.hd.limedb.consumedKeys
+import net.toload.main.hd.limedb.lastTones
 import net.toload.main.hd.limedb.LimeDB.EmojiLocale
 import net.toload.main.hd.SearchServer.Companion.resetCache
 import net.toload.main.hd.ui.LIMESettings
@@ -69,7 +69,7 @@ open class SearchServer(private val mContext: Context?) {
     private var mLIMEPref: LIMEPreferenceManager? = null
 
     //Jeremy '11,6,6
-    private val selKeyMap = HashMap<String?, String?>()
+    private val selKeyMap = ConcurrentHashMap<String, String>()
 
     /**
      * Converts a string using the Han character conversion settings (e.g., Traditional to Simplified).
@@ -106,9 +106,19 @@ open class SearchServer(private val mContext: Context?) {
             Log.e(TAG, "setTableName(): Invalid table name: " + table)
             throw IllegalArgumentException("Invalid table name: " + table)
         }
-        dbadapter!!.setTableName(table)
-        Companion.tablename = table
-        this.tablename = table
+        val changed = synchronized(scorelist) {
+            val changed = table != Companion.tablename
+            if (changed) postFinishInput()
+            synchronized(cacheLock) {
+                dbadapter!!.setTableName(table)
+                Companion.tablename = table
+                this.tablename = table
+                cacheGeneration++
+            }
+            changed
+        }
+        if (changed) clearRunTimeSuggestion(false)
+        selKeyMap.clear()
         hasNumberMapping = numberMapping
         hasSymbolMapping = symbolMapping
 
@@ -118,9 +128,7 @@ open class SearchServer(private val mContext: Context?) {
         }
 
         //Jeremy '15,6,21 set max code length
-        if (Companion.tablename.startsWith(LIME.DB_TABLE_CJ)) {
-            maxCodeLength = 5
-        }
+        maxCodeLength = if (table.startsWith(LIME.DB_TABLE_CJ)) 5 else 4
     }
 
     fun getTablename(): String {
@@ -146,10 +154,12 @@ open class SearchServer(private val mContext: Context?) {
 
         if (prefetchThread != null && prefetchThread!!.isAlive()) return
 
+        val requestedTable = Companion.tablename
         prefetchThread = object : Thread() {
             override fun run() {
                 val startime = System.currentTimeMillis()
                 for (i in 0..<finalKeys.length) {
+                    if (requestedTable != Companion.tablename || isPhysicalKeyboardPressed) return
                     val key = finalKeys.substring(i, i + 1)
                     try {
                         //bypass run-time suggestion for prefetch queries
@@ -258,13 +268,10 @@ open class SearchServer(private val mContext: Context?) {
      * 
      * @param abandonSuggestion true if the suggestion process should be abandoned.
      */
+    @Synchronized
     fun clearRunTimeSuggestion(abandonSuggestion: Boolean) {
-        for (suggestList in suggestionLoL!!) {
-            suggestList.clear()
-        }
-        suggestionLoL!!.clear()
-        if (bestSuggestionStack != null) bestSuggestionStack!!.clear()
-        val lastConfirmedBestSuggestion: String? = null
+        suggestionLoL?.clear()
+        bestSuggestionStack?.clear()
         abandonPhraseSuggestion = abandonSuggestion
     }
 
@@ -287,33 +294,29 @@ open class SearchServer(private val mContext: Context?) {
      */
     @Synchronized
     fun makeRunTimeSuggestion(code: String, completeCodeResultList: MutableList<Mapping?>?) {
+        val typed = code
+        // 設定頁可以同時重設快取，整次搜尋只使用同一組歷史記錄。
+        val bestSuggestionStack: Stack<Pair<Mapping?, String?>>
+        val suggestionLoL: MutableList<MutableList<Pair<Mapping?, String?>>>
+        synchronized(cacheLock) {
+            bestSuggestionStack = Companion.bestSuggestionStack ?: return
+            suggestionLoL = Companion.suggestionLoL ?: return
+        }
+        val code = searchKeys(typed)
+
         var startTime: Long = 0
         if (DEBUG || dumpRunTimeSuggestion) {
             Log.i(TAG, "makeRunTimeSuggestion() code = " + code)
             startTime = System.currentTimeMillis()
         }
         //check if the composing is start over or user pressed backspace
-        if (suggestionLoL != null && !suggestionLoL!!.isEmpty()) {
-            // code is start over, clear the stack.  The composition is start over.   Jeremy'15,6,4.
-            if (code.length == 1) {
-                clearRunTimeSuggestion(false)
-            } else if (code.length == lastCode!!.length - 1) {  //user press backspace.
-                for (suggestList in suggestionLoL) {
-                    //check the last element in each list
-                    if (!suggestList.isEmpty() && suggestList.get(suggestList.size - 1).second == lastCode) {
-                        suggestList.removeAt(suggestList.size - 1)
-                    }
-                }
-                //remove best suggestion stack last element if last element is with lastCode
-                if (bestSuggestionStack != null && !bestSuggestionStack!!.isEmpty() && bestSuggestionStack!!.lastElement()!!.second == lastCode) {
-                    bestSuggestionStack!!.pop()
-                }
-                // If nothing remains at the current depth, clear runtime state to avoid stale suggestions
-                if (suggestionLoL!!.all { it.isEmpty() } && bestSuggestionStack != null
-                ) {
-                    bestSuggestionStack!!.clear()
-                }
-            }
+        if (code.length == 1) {
+            suggestionLoL.clear()
+            bestSuggestionStack.clear()
+        } else {
+            for (chain in suggestionLoL) chain.removeAll { !code.startsWith(it.second.orEmpty()) }
+            suggestionLoL.removeAll { it.isEmpty() }
+            bestSuggestionStack.removeAll { !code.startsWith(it.second.orEmpty()) }
         }
         lastCode = code
 
@@ -332,11 +335,11 @@ open class SearchServer(private val mContext: Context?) {
             var exactMatchMapping: Mapping
             var k = 0
             var highestScore = 0
-            var initialSize: Int = suggestionLoL!!.size
+            var initialSize: Int = suggestionLoL.size
             var highestScoreIndex = initialSize
             var suggestLoLSnapshot: MutableList<MutableList<Pair<Mapping?, String?>>>? = null
             do {
-                exactMatchMapping = completeCodeResultList.get(k)!!
+                exactMatchMapping = Mapping(completeCodeResultList[k]!!)
                 var score = exactMatchMapping.getBasescore()
                 if (score < MIN_SCORE_THRESHOLD) {
                     score = MIN_SCORE_THRESHOLD
@@ -361,11 +364,11 @@ open class SearchServer(private val mContext: Context?) {
                 if (exactMatchMapping.getBasescore() > 0) {
                     if (k == 0 && exactMatchMapping.getWord()!!.length > 1) { //clear all previous traces if exact match phrase found
                         suggestLoLSnapshot = LinkedList<MutableList<Pair<Mapping?, String?>>>()
-                        for (lpm in suggestionLoL!!) {
+                        for (lpm in suggestionLoL) {
                             suggestLoLSnapshot.add(LinkedList<Pair<Mapping?, String?>>(lpm))
                             lpm.clear()
                         }
-                        suggestionLoL!!.clear()
+                        suggestionLoL.clear()
                         initialSize = 0
                     }
 
@@ -399,7 +402,7 @@ open class SearchServer(private val mContext: Context?) {
                     }
 
                     suggestionList.add(Pair<Mapping?, String?>(exactMatchMapping, code))
-                    suggestionLoL!!.add(suggestionList)
+                    suggestionLoL.add(suggestionList)
                 }
                 k++
                 if (DEBUG || dumpRunTimeSuggestion) Log.i(
@@ -418,14 +421,13 @@ open class SearchServer(private val mContext: Context?) {
                 }
                 suggestLoLSnapshot.clear()
             }
-            if (!suggestionLoL!!.isEmpty() && highestScoreIndex != suggestionLoL!!.size - 1) { //move bestSuggestionList to the last element
+            if (!suggestionLoL.isEmpty() && highestScoreIndex != suggestionLoL.size - 1) { //move bestSuggestionList to the last element
                 val bestSuggestionList: MutableList<Pair<Mapping?, String?>> =
-                    suggestionLoL!!.removeAt(highestScoreIndex)
-                suggestionLoL!!.add(bestSuggestionList)
+                    suggestionLoL.removeAt(highestScoreIndex)
+                suggestionLoL.add(bestSuggestionList)
             }
         } else {
-            checkNotNull(suggestionLoL)
-            if (!suggestionLoL!!.isEmpty()) {  // no exact match recoreds found. search remaining code
+            if (!suggestionLoL.isEmpty()) {  // no exact match recoreds found. search remaining code
 
                 if (DEBUG || dumpRunTimeSuggestion) Log.i(
                     TAG,
@@ -439,13 +441,13 @@ open class SearchServer(private val mContext: Context?) {
                 //iterate all previous exact match mapping and check for exact match on remaining code.
                 val suggestionLoLSnapShot: MutableList<MutableList<Pair<Mapping?, String?>>> =
                     LinkedList<MutableList<Pair<Mapping?, String?>>>(
-                        suggestionLoL!!
+                        suggestionLoL
                     )
                 for (suggestionList in suggestionLoLSnapShot) {
                     val seedSuggestionList: MutableList<Pair<Mapping?, String?>> =
-                        suggestionLoL!!.removeAt(0)
+                        suggestionLoL.removeAt(0)
                     if (highestScoreIndex > 0) highestScoreIndex--
-                    val lolSize: Int = suggestionLoL!!.size
+                    val lolSize: Int = suggestionLoL.size
 
                     for (p in suggestionList) {
                         val pCode: String = p!!.second!!
@@ -513,7 +515,7 @@ open class SearchServer(private val mContext: Context?) {
                                 ) {
                                     val suggestMapping = Mapping()
                                     suggestMapping.setRuntimeBuiltPhraseRecord()
-                                    suggestMapping.setCode(code)
+                                    suggestMapping.setCode(typed)
                                     suggestMapping.setWord(phrase)
                                     highestRelatedScore = relatedMapping.getBasescore()
                                     suggestMapping.setScore(highestRelatedScore)
@@ -527,8 +529,8 @@ open class SearchServer(private val mContext: Context?) {
                                             code
                                         )
                                     )
-                                    suggestionLoL!!.add(newSuggestionList)
-                                    highestScoreIndex = suggestionLoL!!.size - 1
+                                    suggestionLoL.add(newSuggestionList)
+                                    highestScoreIndex = suggestionLoL.size - 1
                                     if (DEBUG || dumpRunTimeSuggestion) Log.i(
                                         TAG,
                                         ("makeRunTimeSuggestion()  run-time suggest phrase verified from related table ="
@@ -539,7 +541,7 @@ open class SearchServer(private val mContext: Context?) {
                                     averageScore > highestScore) {
                                     val suggestMapping = Mapping()
                                     suggestMapping.setRuntimeBuiltPhraseRecord()
-                                    suggestMapping.setCode(code)
+                                    suggestMapping.setCode(typed)
                                     suggestMapping.setWord(phrase)
                                     highestScore = averageScore
                                     suggestMapping.setBasescore(highestScore * phraseLen)
@@ -552,8 +554,8 @@ open class SearchServer(private val mContext: Context?) {
                                             code
                                         )
                                     )
-                                    suggestionLoL!!.add(newSuggestionList)
-                                    highestScoreIndex = suggestionLoL!!.size - 1
+                                    suggestionLoL.add(newSuggestionList)
+                                    highestScoreIndex = suggestionLoL.size - 1
 
                                     if (DEBUG || dumpRunTimeSuggestion) Log.i(
                                         TAG,
@@ -564,8 +566,8 @@ open class SearchServer(private val mContext: Context?) {
                             }
                         }
                     }
-                    if (lolSize == suggestionLoL!!.size) {
-                        suggestionLoL!!.add(seedSuggestionList)
+                    if (lolSize == suggestionLoL.size) {
+                        suggestionLoL.add(seedSuggestionList)
                         if (DEBUG || dumpRunTimeSuggestion) Log.i(
                             TAG,
                             "makeRunTimeSuggestion()  no new suggestion list. add back the seed suggestion list to location 0 because of last run."
@@ -577,20 +579,20 @@ open class SearchServer(private val mContext: Context?) {
                         "makeRunTimeSuggestion() : remaing cod search +" + i + "th run.  time elapsed = " + (System.currentTimeMillis() - startTime)
                     )
                 }
-                if (!suggestionLoL!!.isEmpty() && highestScoreIndex != suggestionLoL!!.size - 1) { //move bestSuggestionList to the last element
+                if (!suggestionLoL.isEmpty() && highestScoreIndex != suggestionLoL.size - 1) { //move bestSuggestionList to the last element
                     val bestSuggestionList: MutableList<Pair<Mapping?, String?>> =
-                        suggestionLoL!!.removeAt(highestScoreIndex)
-                    suggestionLoL!!.add(bestSuggestionList)
+                        suggestionLoL.removeAt(highestScoreIndex)
+                    suggestionLoL.add(bestSuggestionList)
                 }
             }
         }
 
         //push best suggestion to stack
         val bestSuggestionList: MutableList<Pair<Mapping?, String?>>?
-        if (!suggestionLoL!!.isEmpty()) {
-            bestSuggestionList = suggestionLoL!!.get(suggestionLoL!!.size - 1)
+        if (!suggestionLoL.isEmpty()) {
+            bestSuggestionList = suggestionLoL.get(suggestionLoL.size - 1)
             if (!bestSuggestionList.isEmpty()) {
-                bestSuggestionStack!!.push(bestSuggestionList.get(bestSuggestionList.size - 1))
+                bestSuggestionStack.push(bestSuggestionList.get(bestSuggestionList.size - 1))
             }
         }
 
@@ -859,7 +861,6 @@ open class SearchServer(private val mContext: Context?) {
         getAllRecords: Boolean,
         prefetchCache: Boolean
     ): MutableList<Mapping?> {
-        var code = code
         if (DEBUG || dumpRunTimeSuggestion) Log.i(TAG, "getMappingByCode(): code=" + code)
 
         // Handle null or empty code gracefully
@@ -880,22 +881,21 @@ open class SearchServer(private val mContext: Context?) {
         // Check if system need to reset cache
 
         //check reset cache with local variable instead of reading from shared preference for better performance
-        if (mResetCache) {
-            initialCache()
-            mResetCache = false
+        if (mResetCache) synchronized(cacheLock) {
+            if (mResetCache) {
+                initialCache()
+                mResetCache = false
+            }
         }
 
         //codeLengthMap.clear();//Jeremy '12,6,2 reset the codeLengthMap
         val result: MutableList<Mapping?> = LinkedList<Mapping?>()
         // clear mappingidx when user switching between softkeyboard and hard keyboard. Jeremy '11,6,11
-        if (isPhysicalKeyboardPressed == softkeyboard) isPhysicalKeyboardPressed = !softkeyboard
+        if (!prefetchCache) isPhysicalKeyboardPressed = !softkeyboard
 
         // Jeremy '11,9, 3 remove cached keyname when request full records
-        if (getAllRecords && keynamecache!!.get(cacheKey(code)) != null) keynamecache!!.remove(
-            cacheKey(code)
-        )
+        if (getAllRecords) keynamecache!!.remove(cacheKey(code))
 
-        val size = code.length
 
 
         //boolean hasMore = false;
@@ -903,7 +903,11 @@ open class SearchServer(private val mContext: Context?) {
 
         // 12,6,4 Jeremy. Ascending a ab abc... looking up db if the cache is not exist
         //'15,6,4 Jeremy. Do exact search only in between search mode (1 time only).
+        val generation = cacheGeneration
+        val table = Companion.tablename
         val resultList = getMappingByCodeFromCacheOrDB(code, getAllRecords)
+        if (table != Companion.tablename) return result
+        if (prefetchCache && !getAllRecords) return resultList ?: result
 
 
         //Jeremy '15,7,16 reset abandonPhraseSuggestion if code length ==1
@@ -921,7 +925,7 @@ open class SearchServer(private val mContext: Context?) {
         //'15,6,4 Jeremy. Do exact search only in between search mode.
         //for (int i = 0; i < ((LimeDB.getBetweenSearch()) ? 1 : size); i++) {
         val cacheKey = cacheKey(code)
-        var cacheTemp: MutableList<Mapping?>? = cache!!.get(cacheKey)
+        var cacheTemp: MutableList<Mapping?>? = resultList
 
 
         if (cacheTemp != null) {
@@ -934,8 +938,10 @@ open class SearchServer(private val mContext: Context?) {
             ) {
                 try {
                     cacheTemp = dbadapter!!.getMappingByCode(code, !isPhysicalKeyboardPressed, true)
-                    cache!!.remove(cacheKey)
-                    cache!!.put(cacheKey, cacheTemp)
+                    val refreshed = cacheTemp
+                    synchronized(cacheLock) {
+                        if (generation == cacheGeneration && refreshed != null) cache!![cacheKey] = refreshed
+                    }
                 } catch (e: Exception) {
                     Log.e(TAG, "Error in search operation", e)
                 }
@@ -984,16 +990,15 @@ open class SearchServer(private val mContext: Context?) {
             if (code.length > maxCodeLength) {
                 val englishSuggestions = getEnglishSuggestions(code)
                 if (!englishSuggestions.isEmpty()) {
-                    englishSuggestion = englishSuggestions.get(0)
+                    englishSuggestion = Mapping(englishSuggestions[0]!!)
                     englishSuggestion!!.setRuntimeBuiltPhraseRecord()
                     englishSuggestion.setCode(code)
                 }
             }
 
 
-            var bestSuggestion: Mapping? = null
-            if (bestSuggestionStack != null && !bestSuggestionStack!!.isEmpty()) {
-                bestSuggestion = bestSuggestionStack!!.lastElement()!!.first
+            val bestSuggestion = bestSuggestionStack?.let { stack ->
+                synchronized(stack) { stack.lastOrNull()?.first }
             }
             var averageScore = 0
             var bestSuggestionLength = 0
@@ -1049,7 +1054,6 @@ open class SearchServer(private val mContext: Context?) {
         //codeLengthMap is deprecated and replace by exact match stack scheme '15,6,3 jeremy
         //codeLengthMap.add(new Pair<>(code.length(), result.size()));  //Jeremy 12,6,2 preserve the code length in each loop.
         //if (DEBUG) 	Log.i(TAG, "getMappingByCode() codeLengthMap  code length = " + code.length() + ", result size = " + result.size());
-        code = code.substring(0, code.length - 1)
         if (DEBUG) Log.i(TAG, "getMappingByCode() code=" + code + " result.size()=" + result.size)
 
         return result
@@ -1074,7 +1078,8 @@ open class SearchServer(private val mContext: Context?) {
             return LinkedList<Mapping?>()
         }
 
-        val cachedKey = checkNotNull(cacheKey(queryCode))
+        val generation = cacheGeneration
+        val cachedKey = cacheKey(queryCode)
         if (cachedKey.isEmpty()) {
             return LinkedList<Mapping?>()
         }
@@ -1091,35 +1096,15 @@ open class SearchServer(private val mContext: Context?) {
             try {
                 cacheTemp =
                     db.getMappingByCode(queryCode, !isPhysicalKeyboardPressed, getAllRecords)
-                if (cacheTemp != null) cache!!.put(cachedKey, cacheTemp)
-                //Jeremy '12,6,5 check if need to update code remap cache
-                if (cacheTemp != null && !cacheTemp.isEmpty() && cacheTemp.get(0) != null && cacheTemp.get(
-                        0
-                    )!!.isExactMatchToCodeRecord()
-                ) {
-                    val remappedCode = cacheTemp.get(0)!!.getCode()
-                    if (queryCode != remappedCode) {
-                        val codeList: MutableList<String>? = coderemapcache!!.get(remappedCode)
-                        val key = cacheKey(remappedCode!!)
-                        if (codeList == null) {
-                            val newlist: MutableList<String> = LinkedList<String>()
-                            newlist.add(remappedCode) //put self in the list
-                            newlist.add(queryCode)
-                            coderemapcache!!.put(key, newlist)
-                            if (DEBUG) Log.i(
-                                TAG, ("getMappingByCode() build new remap code = '"
-                                        + remappedCode + "' to code = '" + queryCode + "'"
-                                        + " coderemapcache.size()=" + coderemapcache!!.size)
-                            )
-                        } else {
-                            codeList.add(queryCode)
-                            coderemapcache!!.remove(key)
-                            coderemapcache!!.put(key, codeList)
-                            if (DEBUG) Log.i(
-                                TAG,
-                                "getMappingByCode() remappedCode: add new remap code = '" + remappedCode + "' to code = '" + queryCode + "'"
-                            )
-                        }
+                if (cacheTemp != null) synchronized(cacheLock) {
+                    if (generation != cacheGeneration) return cacheTemp
+                    cache!![cachedKey] = cacheTemp
+                    val exact = cacheTemp.firstOrNull()
+                    val remapped = exact?.getCode()
+                    if (exact?.isExactMatchToCodeRecord() == true && remapped != null && remapped != queryCode) {
+                        val key = cacheKey(remapped)
+                        val aliases = coderemapcache!![key] ?: listOf(remapped)
+                        if (queryCode !in aliases) coderemapcache!![key] = (aliases + queryCode).toMutableList()
                     }
                 }
             } catch (e: Exception) {
@@ -1140,100 +1125,61 @@ open class SearchServer(private val mContext: Context?) {
      * @param currentCode     The current input buffer.
      * @return The length of the code corresponding to the selection.
      */
+    @Synchronized
     open fun getRealCodeLength(selectedMapping: Mapping, currentCode: String): Int {
-        if (DEBUG) Log.i(TAG, "getRealCodeLength()")
-
+        val table = Companion.tablename
+        val db = dbadapter ?: return currentCode.length
         val code = selectedMapping.getCode()
-        var realCodeLen = code!!.length
-        if (LimeDB.isCodeDualMapped) { //abandon LD support for dual mapped codes. Jeremy '15,6,5
-            realCodeLen = currentCode.length
-        } else {
-            if (Companion.tablename == LIME.DB_TABLE_PHONETIC) {
-                val selectedPhoneticKeyboardType =
-                    mLIMEPref!!.getParameterString("phonetic_keyboard_type", LIME.DB_TABLE_PHONETIC)
-                var lcode = currentCode
-                if (selectedPhoneticKeyboardType.startsWith(LIME.IM_PHONETIC_KEYBOARD_TYPE_ETEN)) {
-                    lcode = dbadapter!!.preProcessingRemappingCode(currentCode)
-                }
-                val noToneCode = code.replace("[3467 ]".toRegex(), "")
-                if (code == noToneCode) {
-                    realCodeLen = code.length
-                } else if (!lcode.startsWith(code) && lcode.startsWith(noToneCode)) {
-                    realCodeLen = noToneCode.length
-                } else {
-                    realCodeLen = currentCode.length //unexpected condition.
-                }
+        val dual = LimeDB.isCodeDualMapped && !(table == LIME.IM_EZ && !isPhysicalKeyboardPressed)
+        val phonetic = table == LIME.DB_TABLE_PHONETIC
+        val consumed = when {
+            dual || code.isNullOrEmpty() -> currentCode.length
+            !phonetic -> minOf(code.length, currentCode.length)
+            else -> {
+                val input = db.preProcessingRemappingCode(currentCode).lowercase()
+                val selected = if (selectedMapping.isRuntimeBuiltPhraseRecord() && currentCode.startsWith(code)) {
+                    input.take(code.length)
+                } else code
+                consumedKeys(selected, input).coerceAtMost(currentCode.length)
             }
         }
 
-        //remove elements in suggestionLoL with code length smaller than current code length - submitted code length
-        if (realCodeLen < currentCode.length) {
-            val itl: MutableIterator<MutableList<Pair<Mapping?, String?>>> =
-                suggestionLoL!!.iterator()
-            while (itl.hasNext()) {
-                val lpe = itl.next()
-                val it: MutableIterator<Pair<Mapping?, String?>> = lpe.iterator()
-                while (it.hasNext()) {
-                    val pe = it.next()
-                    if (pe.second!!.length > currentCode.length - realCodeLen) {
-                        it.remove()
-                    }
+        val history = suggestionLoL?.lastOrNull()
+        val selectedWord = selectedMapping.getWord()
+        if (selectedMapping.isRuntimeBuiltPhraseRecord() && selectedWord != null &&
+            history != null && mLIMEPref?.getLearnPhrase() == true) {
+            val entries = linkedSetOf<kotlin.Pair<String, String>>()
+            for (item in history) {
+                val word = item.first?.getWord() ?: continue
+                if (!selectedWord.startsWith(word) || codePointLength(word) > 8) continue
+                var learned = item.second ?: continue
+                if (phonetic) {
+                    learned = db.preProcessingRemappingCode(learned).trim()
+                    if (codePointLength(word) > 1) learned = learned.filterNot { it in "3467 " }
                 }
-                if (lpe.isEmpty()) itl.remove()
+                if (learned.isNotEmpty()) entries.add(learned to word)
             }
-            val it: MutableIterator<Pair<Mapping?, String?>> = bestSuggestionStack!!.iterator()
-            while (it.hasNext()) {
-                val pe = it.next()
-                if (pe.second!!.length > currentCode.length - realCodeLen) {
-                    it.remove()
-                }
-            }
+            if (entries.isNotEmpty()) Thread {
+                for ((keys, word) in entries) savePhrase(table, keys, word)
+            }.start()
         }
-
-        // learn ld phrase if the select mapping is run-time suggestion
-        if (mLIMEPref != null && mLIMEPref!!.getLearnPhrase()
-            && selectedMapping.isRuntimeBuiltPhraseRecord()
-            && suggestionLoL != null && !suggestionLoL!!.isEmpty()
-        ) {
-            val bestSuggestionList: MutableList<Pair<Mapping?, String?>> =
-                LinkedList<Pair<Mapping?, String?>>(
-                    suggestionLoL!!.get(suggestionLoL!!.size - 1)
-                )
-            val selectedWord: String = selectedMapping.getWord()!!
-
-            val learnLDPhraseThread: Thread = object : Thread() {
-                override fun run() {
-                    if (!bestSuggestionList.isEmpty()) {
-                        for (j in bestSuggestionList.indices) {
-                            //TODO:should learn QP code for phonetic table
-                            if (selectedWord.startsWith(bestSuggestionList.get(j)!!.first!!.getWord()!!)) {
-                                if (bestSuggestionList.get(j)!!.first!!.getWord()!!.length > 8) break //stop learning if word length > 8
-
-                                dbadapter!!.addOrUpdateMappingRecord(
-                                    bestSuggestionList.get(j)!!.second!!,
-                                    bestSuggestionList.get(j)!!.first!!.getWord()!!
-                                )
-                                removeRemappedCodeCachedMappings(bestSuggestionList.get(j)!!.second!!)
-                            }
-
-                            if ((DEBUG || dumpRunTimeSuggestion))  // dump best suggestion list
-                                Log.i(
-                                    TAG,
-                                    ("getRealCodeLength() best suggestion list(" + j + "): word="
-                                            + bestSuggestionList.get(j)!!.first!!.getWord() + ", code=" + bestSuggestionList.get(
-                                        j
-                                    )!!.second)
-                                )
-                        }
-                    }
-                }
-            }
-            learnLDPhraseThread.start()
-        }
-
-        return realCodeLen
+        if (consumed < currentCode.length) clearRunTimeSuggestion(false)
+        return consumed
     }
 
+    private fun searchKeys(typed: String): String {
+        if (Companion.tablename != LIME.DB_TABLE_PHONETIC || typed.length < 3 || LimeDB.isCodeDualMapped) return typed
+        val db = dbadapter ?: return typed
+        val standard = db.preProcessingRemappingCode(typed).lowercase()
+        if (standard.length != typed.length) return typed
+        val kept = db.lastTones(standard)
+        if (kept.length == typed.length) return typed
+        val keys = StringBuilder()
+        for (i in typed.indices) {
+            if (keys.length < kept.length && standard[i] == kept[keys.length]) keys.append(typed[i])
+        }
+        return keys.toString()
+    }
 
     /**
      * Initializes or resets all internal caches (mappings, English words, emojis, etc.).
@@ -1241,7 +1187,7 @@ open class SearchServer(private val mContext: Context?) {
      * 
      * Clears existing caches and allocates new concurrent hashmaps.
      */
-    fun initialCache() {
+    fun initialCache() = synchronized(cacheLock) {
         try {
             clear()
         } catch (e: RemoteException) {
@@ -1275,21 +1221,28 @@ open class SearchServer(private val mContext: Context?) {
      * 
      * @param cachedMapping The mapping with the updated score.
      */
-    private fun updateScoreCache(cachedMapping: Mapping) {
+    private fun updateScoreCache(cachedMapping: Mapping) = updateScoreCache(cachedMapping, Companion.tablename)
+
+    private fun updateScoreCache(cachedMapping: Mapping, table: String) {
         if (DEBUG) Log.i(TAG, "updateScoreCache(): code=" + cachedMapping.getCode())
 
-        dbadapter!!.addScore(cachedMapping)
+        if (cachedMapping.isRuntimeBuiltPhraseRecord()) return
+        dbadapter?.addScore(cachedMapping, table)
+        if (table != Companion.tablename) {
+            invalidateLearnedTable()
+            return
+        }
         // Jeremy '11,7,29 update cached here
         if (!cachedMapping.isRelatedPhraseRecord()) {
-            val code = cachedMapping.getCode()!!.lowercase()
+            val code = cachedMapping.getCode()?.lowercase() ?: return
+            synchronized(cacheLock) { cacheGeneration++ }
             val cachekey = cacheKey(code)
 
             // Always evict the full-code cache entry (harmless if not cached) and the
             // remapped-code mappings for this code. DB score just changed, so any
             // in-memory copy under this key is stale.
-            if (cache!!.remove(cachekey) == null) {
-                removeRemappedCodeCachedMappings(code)
-            }
+            cache!!.remove(cachekey)
+            removeRemappedCodeCachedMappings(code)
 
             // Always evict every prefix cache entry and re-warm each from the DB.
             // This is required even when the full-code cache has no entry — which
@@ -1310,310 +1263,95 @@ open class SearchServer(private val mContext: Context?) {
         }
     }
 
-    // '11,8,1 renamed from updateuserdict()
-    var scorelistSnapshot: MutableList<Mapping?>? = null
-
-    /**
-     * Tasks to perform after an input session finishes.
-     * 
-     * 
-     * Spawns a background thread to:
-     * 
-     *  * Learn related phrases from the recent score list.
-     *  * Update user dictionary/scores.
-     *  * Process LD phrases if applicable.
-     * 
-     * 
-     * @throws RemoteException If a database error occurs.
-     */
+    /** 每個輸入欄位各自結算，背景工作只使用已取出的資料。 */
     @Throws(RemoteException::class)
     fun postFinishInput() {
-        if (scorelistSnapshot == null) scorelistSnapshot = LinkedList<Mapping?>()
-        else scorelistSnapshot!!.clear()
-
-
-        if (DEBUG) Log.i(TAG, "postFinishInput(), creating offline updating thread")
-        // Jeremy '11,7,31 The updating process takes some time. Create a new thread to do this.
-        val UpdatingThread: Thread = object : Thread() {
-            override fun run() {
-                // for thread-safe operation, duplicate local copy of scorelist and LDphraselistarray
-                synchronized(scorelist!!) {
-                    scorelistSnapshot!!.addAll(scorelist)
-                    scorelist.clear()
-                }
-
-                //Jeremy '11,7,28 combine to adduserdict and addscore
-                //Jeremy '11,6,12 do adduserdict and add score if diclist.size > 0 and only adduserdict if diclist.size >1
-                //Jeremy '11,6,11, always learn scores, but sorted according preference options
-
-                // Learn the consecutive two words as a related phrase).
-                learnRelatedPhrase(scorelistSnapshot)
-
-                val localLDPhraseListArray = ArrayList<MutableList<Mapping?>>()
-                if (LDPhraseListArray != null) {
-                    localLDPhraseListArray.addAll(LDPhraseListArray!!.filterNotNull())
-                    LDPhraseListArray!!.clear()
-                }
-
-                // Learn LD Phrase
-                learnLDPhrase(localLDPhraseListArray)
-            }
+        val table: String
+        val scores: ArrayList<Mapping?>
+        val phrases: ArrayList<MutableList<Mapping?>>
+        synchronized(scorelist) {
+            table = Companion.tablename
+            scores = ArrayList(scorelist)
+            scorelist.clear()
+            phrases = LDPhraseListArray?.filterNotNullTo(ArrayList()) ?: ArrayList()
+            LDPhraseListArray?.clear()
+            LDPhraseList = null
         }
-        UpdatingThread.start()
+        if (scores.size < 2 && phrases.isEmpty()) return
+        Thread {
+            phrases.addAll(learnRelatedPhrase(scores))
+            learnLDPhrase(phrases, table)
+        }.start()
     }
 
-    /**
-     * Learns associations between consecutive words in a sentence (related phrases).
-     * 
-     * @param localScorelist The list of mappings selected during the session.
-     */
-    private fun learnRelatedPhrase(localScorelist: MutableList<Mapping?>?) {
-        if (localScorelist != null) {
-            if (DEBUG) Log.i(
-                TAG,
-                "learnRelatedPhrase(), localScorelist.size=" + localScorelist.size
-            )
-            if (mLIMEPref!!.getLearnRelatedWord() && localScorelist.size > 1) {
-                for (i in localScorelist.indices) {
-                    val unit = localScorelist.get(i)
-                    if (unit == null) {
-                        continue
+    private fun learnRelatedPhrase(scores: MutableList<Mapping?>?): List<MutableList<Mapping?>> {
+        if (scores == null || scores.size < 2 || mLIMEPref?.getLearnRelatedWord() != true) return emptyList()
+        val phrases = ArrayList<MutableList<Mapping?>>()
+        for (i in 1 until scores.size) {
+            val first = scores[i - 1] ?: continue
+            val second = scores[i] ?: continue
+            if (first.getWord().isNullOrEmpty() || second.getWord().isNullOrEmpty()) continue
+            if (!(first.isExactMatchToCodeRecord() || first.isPartialMatchToCodeRecord() ||
+                    first.isRelatedPhraseRecord())) continue
+            if (!(second.isExactMatchToCodeRecord() || second.isPartialMatchToCodeRecord() ||
+                    second.isRelatedPhraseRecord() || second.isChinesePunctuationSymbolRecord() ||
+                    second.isEmojiRecord())) continue
+            val score = dbadapter?.addOrUpdateRelatedPhraseRecord(first.getWord(), second.getWord()) ?: continue
+            if (score > 20 && mLIMEPref?.getLearnPhrase() == true) phrases.add(mutableListOf(first, second))
+        }
+        return phrases
+    }
+
+    private fun learnLDPhrase(phrases: ArrayList<MutableList<Mapping?>>?) =
+        learnLDPhrase(phrases, Companion.tablename)
+
+    private fun learnLDPhrase(phrases: ArrayList<MutableList<Mapping?>>?, table: String) {
+        val db = dbadapter ?: return
+        val phonetic = table == LIME.DB_TABLE_PHONETIC
+        // 整個詞的反查都成功才能儲存，單一詞失敗不影響後續學習。
+        phrase@ for (phrase in phrases ?: return) {
+            if (phrase.size !in 2..4) continue
+            val word = StringBuilder()
+            val full = StringBuilder()
+            val quick = StringBuilder()
+            for (unit in phrase) {
+                val part = unit?.getWord() ?: continue@phrase
+                if (part.isEmpty() || unit.isComposingCodeRecord() || unit.isEnglishSuggestionRecord() ||
+                    (word.isEmpty() && part == unit.getCode())) continue@phrase
+                val count = codePointLength(part)
+                if (quick.length + count > 4) continue@phrase
+                word.append(part)
+                for (i in 0 until count) {
+                    var code = unit.getCode()
+                    if (count > 1 || unit.getId() == null || unit.isRelatedPhraseRecord() || code.isNullOrEmpty()) {
+                        val character = codePointSubstring(part, i, i + 1)
+                        code = db.getMappingByWord(character, table)?.firstOrNull()?.getCode()
                     }
-                    if (i + 1 < localScorelist.size) {
-                        val unit2 = localScorelist.get((i + 1))
-                        if (unit2 == null) {
-                            continue
-                        }
-                        if (unit.getWord() != null && !unit.getWord()!!
-                                .isEmpty() && unit2.getWord() != null && !unit2.getWord()!!
-                                .isEmpty() &&
-                            (unit.isExactMatchToCodeRecord() || unit.isPartialMatchToCodeRecord()
-                                    || unit.isRelatedPhraseRecord()) // use record type to identify records. Jeremy '15,6,4
-
-                            &&
-                            (unit2.isExactMatchToCodeRecord() || unit2.isPartialMatchToCodeRecord()
-                                    || unit.isRelatedPhraseRecord() || unit2.isChinesePunctuationSymbolRecord()
-                                    || unit.isEmojiRecord() || unit2.isEmojiRecord()) //allow unit2 to be chinese punctuation symbols.
-                        //&& !unit.getCode().equals(unit.getWord())//Jeremy '12,6,13 avoid learning mixed mode english
-                        //&& !unit2.getCode().equals(unit2.getWord())
-                        /**&& unit2.getId() !=null */
-
-                        ) {
-                            val score: Int
-
-                            //if (unit.getId() != null && unit2.getId() != null) //Jeremy '12,7,2 eliminate learning english words.
-                            score = dbadapter!!.addOrUpdateRelatedPhraseRecord(
-                                unit.getWord(),
-                                unit2.getWord()
-                            )
-                            if (DEBUG) Log.i(
-                                TAG,
-                                "learnRelatedPhrase(), the return score = " + score
-                            )
-                            //Jeremy '12,6,7 learn LD phrase if the score of userdic is > 20
-                            if (score > 20 && mLIMEPref!!.getLearnPhrase()) {
-                                addLDPhrase(unit, false)
-                                addLDPhrase(unit2, true)
-                            }
-                        }
-                    }
+                    if (code.isNullOrEmpty()) continue@phrase
+                    full.append(code)
+                    quick.append(code[0])
                 }
             }
+            var ld = full.toString().lowercase()
+            if (phonetic) ld = ld.filterNot { it in "3467 " }
+            if (ld.length > 1) savePhrase(table, ld, word.toString())
+            val qp = quick.toString().lowercase()
+            if (phonetic && qp.length > 1 && qp != ld) savePhrase(table, qp, word.toString())
         }
     }
 
-    /**
-     * Jeremy '12,6,9 Rewrite to support word with more than 1 characters
-     */
-    /**
-     * Learns new phrases based on user input patterns (Learning Dictionary).
-     * 
-     * @param localLDPhraseListArray The list of potential phrases to learn.
-     */
-    private fun learnLDPhrase(localLDPhraseListArray: ArrayList<MutableList<Mapping?>>?) {
-        if (DEBUG) Log.i(TAG, "learnLDPhrase()")
-
-        if (localLDPhraseListArray != null && !localLDPhraseListArray.isEmpty()) {
-            if (DEBUG) Log.i(
-                TAG,
-                "learnLDPhrase(): LDPhrase learning, arraysize =" + localLDPhraseListArray.size
-            )
-
-
-            for (phraselist in localLDPhraseListArray) {
-                if (DEBUG) Log.i(
-                    TAG,
-                    "learnLDPhrase(): LDPhrase learning, current list size =" + phraselist.size
-                )
-                if (!phraselist.isEmpty() && phraselist.size < 5) { //Jeremy '12,6,8 limit the phrase to have 4 chracters
-
-
-                    var baseCode: String?
-                    var LDCode: String? = ""
-                    var QPCode: String? = ""
-                    var baseWord: String?
-
-                    val unit1 = phraselist.get(0)
-
-                    if (DEBUG) Log.i(
-                        TAG, ("learnLDPhrase(): unit1.getId() = " + unit1!!.getId()
-                                + ", unit1.getCode() =" + unit1.getCode()
-                                + ", unit1.getWord() =" + unit1.getWord())
-                    )
-
-                    if (unit1 == null || unit1.getWord()!!.isEmpty()
-                        || unit1.getCode() == unit1.getWord()
-                    )  //Jeremy '12,6,13 avoid learning mixed mode english
-                    {
-                        break
-                    }
-
-                    baseCode = unit1.getCode()
-                    baseWord = unit1.getWord()
-
-                    if (codePointLength(baseWord) == 1) {
-                        if (unit1.getId() == null //Jeremy '12,6,7 break if id is null (selected from related list)
-                            || unit1.isPartialMatchToCodeRecord() //Jeremy '15,6,3 new record identification
-                            || unit1.getCode() == null //Jeremy '12,6,7 break if code is null (selected from related phrase)
-                            || unit1.getCode()!!.isEmpty()
-                            || unit1.isRelatedPhraseRecord()
-                        ) {
-                            val rMappingList: MutableList<Mapping?>? =
-                                dbadapter!!.getMappingByWord(baseWord, Companion.tablename)
-                            if (!rMappingList!!.isEmpty()) baseCode =
-                                rMappingList.get(0)!!.getCode()
-                            else break //look-up failed, abandon.
-                        }
-                        if (baseCode != null && !baseCode.isEmpty()) QPCode += baseCode.substring(
-                            0,
-                            1
-                        )
-                        else break //abandon the phrase learning process;
-
-
-                        //if word length >0, lookup all codes and rebuild basecode and QPCode
-                    } else if (codePointLength(baseWord) > 1 && codePointLength(baseWord) < 5) {
-                        baseCode = ""
-                        val baseWordCodePointLength: Int = codePointLength(baseWord)
-                        for (i in 0..<baseWordCodePointLength) {
-                            val c: String = Companion.codePointSubstring(baseWord!!, i, i + 1)
-                            val rMappingList: MutableList<Mapping?>? =
-                                dbadapter!!.getMappingByWord(c, Companion.tablename)
-                            if (!rMappingList!!.isEmpty()) {
-                                baseCode += rMappingList.get(0)!!.getCode()
-                                QPCode += rMappingList.get(0)!!.getCode()!!.substring(0, 1)
-                            } else {
-                                baseCode = "" //r-lookup failed. abandon the phrase learning
-                                break
-                            }
-                        }
-                    }
-
-
-                    for (i in phraselist.indices) {
-                        if (i + 1 < phraselist.size) {
-                            val unit2 = phraselist.get((i + 1))
-                            if (unit2 == null || unit2.getWord()!!
-                                    .isEmpty() || unit2.isComposingCodeRecord() || unit2.isEnglishSuggestionRecord()
-                            )  //Jeremy 15,6,4 exclude composing code
-                            //|| unit2.getCode().equals(unit2.getWord())) //Jeremy '12,6,13 avoid learning mixed mode english
-                            {
-                                break
-                            }
-
-                            val word2: String = unit2.getWord()!!
-                            var code2 = unit2.getCode()
-                            baseWord += word2
-
-                            if (codePointLength(word2) == 1 && codePointLength(baseWord) < 5) { //limit the phrase size to 4
-                                if (unit2.getId() == null //Jeremy '12,6,7 break if id is null (selected from related phrase)
-                                    || unit2.isPartialMatchToCodeRecord() //Jeremy '15,6,3 new record identification
-                                    || code2 == null //Jeremy '12,6,7 break if code is null (selected from relatedphrase)
-                                    || code2.isEmpty()
-                                    || unit2.isRelatedPhraseRecord()
-                                ) {
-                                    val rMappingList: MutableList<Mapping?>? =
-                                        dbadapter!!.getMappingByWord(word2, Companion.tablename)
-                                    if (!rMappingList!!.isEmpty()) code2 =
-                                        rMappingList.get(0)!!.getCode()
-                                    else break
-                                }
-                                if (code2 != null && !code2.isEmpty()) {
-                                    baseCode += code2
-                                    QPCode += code2.substring(0, 1)
-                                } else break //abandon the phrase learning process;
-
-
-                                //if word length >0, lookup all codes and rebuild basecode and QPCode
-                            } else if (codePointLength(word2) > 1 && codePointLength(baseWord) < 5) {
-                                val word2CodePointLength: Int = codePointLength(word2)
-                                for (j in 0..<word2CodePointLength) {
-                                    val c: String = codePointSubstring(word2, j, j + 1)
-                                    val rMappingList: MutableList<Mapping?>? =
-                                        dbadapter!!.getMappingByWord(c, Companion.tablename)
-                                    if (!rMappingList!!.isEmpty()) {
-                                        baseCode += rMappingList.get(0)!!.getCode()
-                                        QPCode += rMappingList.get(0)!!.getCode()!!
-                                            .substring(0, 1)
-                                    } else  //r-lookup failed. abandon the phrase learning
-                                        break
-                                }
-                            } else  // abandon the learing process.
-                                break
-
-
-                            if (DEBUG) Log.i(
-                                TAG, ("learnLDPhrase(): code1 = " + unit1.getCode()
-                                        + ", code2 = '" + code2
-                                        + "', word1 = " + unit1.getWord()
-                                        + ", word2 = " + word2
-                                        + ", basecode = '" + baseCode
-                                        + "', baseWord = " + baseWord
-                                        + ", QPcode = '" + QPCode
-                                        + "'.")
-                            )
-                            if (i + 1 == phraselist.size - 1) { //only learn at the end of the phrase word '12,6,8
-                                if (Companion.tablename == LIME.DB_TABLE_PHONETIC) { // remove tone symbol in phonetic table
-                                    LDCode = baseCode!!.replace("[3467 ]".toRegex(), "").lowercase()
-                                    QPCode = QPCode!!.lowercase()
-                                    if (LDCode.length > 1) {
-                                        dbadapter!!.addOrUpdateMappingRecord(LDCode, baseWord)
-                                        removeRemappedCodeCachedMappings(LDCode)
-                                        updateSimilarCodeCache(LDCode)
-                                    }
-                                    if (QPCode.length > 1) {
-                                        dbadapter!!.addOrUpdateMappingRecord(QPCode, baseWord)
-                                        removeRemappedCodeCachedMappings(QPCode)
-                                        updateSimilarCodeCache(QPCode)
-                                    }
-                                } else if (baseCode!!.length > 1) {
-                                    baseCode = baseCode.lowercase()
-                                    dbadapter!!.addOrUpdateMappingRecord(baseCode, baseWord)
-                                    removeRemappedCodeCachedMappings(baseCode)
-                                    updateSimilarCodeCache(baseCode)
-                                }
-                                if (DEBUG) Log.i(
-                                    TAG,
-                                    ("learnLDPhrase(): LDPhrase learning, baseCode = '" + baseCode
-                                            + "', LDCode = '" + LDCode + "', QPCode=" + QPCode + "'."
-                                            + ", baseWord" + baseWord)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    private fun savePhrase(table: String, code: String, word: String) {
+        dbadapter?.addOrUpdateMappingRecord(table, code, word, -1)
+        invalidateLearnedTable()
     }
 
-    /**
-     * 
-     */
-    /**
-     * Removes cached mappings for codes that have been remapped.
-     * 
-     * @param code The original code.
-     */
+    // 同一詞可能有多種輸入碼，也可能在背景學習時換表。
+    private fun invalidateLearnedTable() = synchronized(cacheLock) {
+        cacheGeneration++
+        cache?.clear()
+        coderemapcache?.clear()
+    }
+
     private fun removeRemappedCodeCachedMappings(code: String) {
         if (DEBUG) Log.i(
             TAG,
@@ -1718,18 +1456,13 @@ open class SearchServer(private val mContext: Context?) {
         if (DEBUG) Log.i(TAG, "learnRelatedPhraseAndUpdateScore() ")
 
         // Temp final Mapping Object For updateMapping thread.
-        if (updateMapping != null) {
-            val updateMappingTemp = Mapping(updateMapping)
-            synchronized(scorelist!!) {
-                scorelist.add(updateMappingTemp)
-            }
-            val UpdatingThread: Thread = object : Thread() {
-                override fun run() {
-                    updateScoreCache(updateMappingTemp)
-                }
-            }
-            UpdatingThread.start()
+        if (updateMapping == null) return
+        val picked = Mapping(updateMapping)
+        val table = synchronized(scorelist) {
+            scorelist.add(picked)
+            Companion.tablename
         }
+        Thread { updateScoreCache(picked, table) }.start()
     }
 
     /**
@@ -1746,25 +1479,15 @@ open class SearchServer(private val mContext: Context?) {
             return
         }
 
-        if (LDPhraseListArray == null) LDPhraseListArray = ArrayList<MutableList<Mapping?>?>()
-        if (LDPhraseList == null) LDPhraseList = LinkedList<Mapping?>()
-
-
-        if (mapping != null) { // force interruped if mapping=null
-            LDPhraseList!!.add(mapping)
+        synchronized(scorelist) {
+            if (LDPhraseListArray == null) LDPhraseListArray = ArrayList()
+            if (LDPhraseList == null) LDPhraseList = LinkedList()
+            if (mapping != null) LDPhraseList!!.add(Mapping(mapping))
+            if (ending) {
+                if (mapping != null && LDPhraseList!!.size > 1) LDPhraseListArray!!.add(LDPhraseList)
+                LDPhraseList = LinkedList()
+            }
         }
-
-        if (ending) {
-            if (LDPhraseList!!.size > 1) LDPhraseListArray!!.add(LDPhraseList)
-            LDPhraseList = LinkedList<Mapping?>()
-        }
-
-        if (DEBUG) Log.i(
-            TAG, ("addLDPhrase()" //+mapping.getCode() + ". id=" + mapping.getId()
-                    + ". ending:" + ending
-                    + ". LDPhraseListArray.size=" + LDPhraseListArray!!.size
-                    + ". LDPhraseList.size=" + LDPhraseList!!.size)
-        )
     }
 
     @get:Throws(RemoteException::class)
@@ -1798,15 +1521,12 @@ open class SearchServer(private val mContext: Context?) {
 
 
     /**
-     * Clears all runtime caches (score list, mappings, english, emoji, key names).
-     * 
-     * @throws RemoteException If a database error occurs.
+     * 設定頁也會重設快取，尚未結算的選字須保留到輸入結束。
      */
     @Throws(RemoteException::class)
-    fun clear() {
-        if (scorelist != null) {
-            scorelist.clear()
-        }
+    fun clear() = synchronized(cacheLock) {
+        cacheGeneration++
+        selKeyMap.clear()
         if (cache != null) {
             cache!!.clear()
         }
@@ -1922,11 +1642,11 @@ open class SearchServer(private val mContext: Context?) {
                 "getSelkey():hasNumber:" + hasNumberMapping + "hasSymbol:" + hasSymbolMapping
             )
             var selkey: String?
-            var table: String? = Companion.tablename
+            var table = Companion.tablename
             if (Companion.tablename == LIME.DB_TABLE_PHONETIC) {
                 table = Companion.tablename + mLIMEPref!!.getPhoneticKeyboardType()
             }
-            if (selKeyMap.get(table) == null || selKeyMap.isEmpty()) {
+            if (!selKeyMap.containsKey(table)) {
                 //if(dbadapter == null){dbadapter = new LimeDB(ctx);}
                 selkey = dbadapter!!.getImConfig(
                     Companion.tablename,
@@ -2254,11 +1974,11 @@ open class SearchServer(private val mContext: Context?) {
      * @param table The table name to backup user records from
      */
     fun backupUserRecords(table: String) {
-        if (dbadapter == null) {
-            Log.e(TAG, "backupUserRecords(): dbadapter is null")
-            return
-        }
-        dbadapter!!.backupUserRecords(table)
+        checkNotNull(dbadapter) { "資料庫尚未開啟，無法備份學習記錄" }.backupUserRecords(table)
+    }
+
+    fun removeTable(table: String, keepLearned: Boolean) {
+        checkNotNull(dbadapter) { "資料庫尚未開啟，無法刪除字庫" }.removeTable(table, keepLearned)
     }
 
     /**
@@ -2601,11 +2321,7 @@ open class SearchServer(private val mContext: Context?) {
      * UI components should use this method instead of directly accessing LimeDB.
      */
     fun restoredToDefault() {
-        if (dbadapter == null) {
-            Log.e(TAG, "resetLimeSetting(): dbadapter is null")
-            return
-        }
-        dbadapter!!.restoredToDefault()
+        checkNotNull(dbadapter) { "資料庫尚未開啟，無法回復原始設定" }.restoredToDefault()
     }
 
     /**
@@ -2892,35 +2608,37 @@ open class SearchServer(private val mContext: Context?) {
         //Jeremy '12,6,9 make run-time suggestion phrase
         private const val doRunTimeSuggestion = true
 
-        private val scorelist: MutableList<Mapping?>? = Collections.synchronizedList<Mapping?>(
+        private var scorelist: MutableList<Mapping?> = Collections.synchronizedList<Mapping?>(
             ArrayList<Mapping?>()
         )
 
         //Jeremy '15,6,2 preserve the exact match mapping with the code user typed.
         @JvmField
-        protected var suggestionLoL: MutableList<MutableList<Pair<Mapping?, String?>>>? = null
+        @Volatile protected var suggestionLoL: MutableList<MutableList<Pair<Mapping?, String?>>>? = null
         @JvmField
-        protected var bestSuggestionStack: Stack<Pair<Mapping?, String?>>? = null
+        @Volatile protected var bestSuggestionStack: Stack<Pair<Mapping?, String?>>? = null
         @JvmField
         protected var lastCode: String? = null // preserved the last code queried from LIMEService
 
         //Jeremy '15,6,21
         private var maxCodeLength = 4
 
-        private var mResetCache = false
+        private val cacheLock = Any()
+        @Volatile private var cacheGeneration = 0
+        @Volatile private var mResetCache = false
 
         private var LDPhraseListArray: MutableList<MutableList<Mapping?>?>? = null
         private var LDPhraseList: MutableList<Mapping?>? = null
 
-        private var tablename = ""
+        @Volatile private var tablename = ""
 
-        private var isPhysicalKeyboardPressed = false // Sync to LIMEService and LIMEDB
+        @Volatile private var isPhysicalKeyboardPressed = false // Sync to LIMEService and LIMEDB
 
         //Jeremy '11,6,10
         private var hasNumberMapping = false
         private var hasSymbolMapping = false
 
-        private var cache: ConcurrentHashMap<String?, MutableList<Mapping?>?>? = null
+        @Volatile private var cache: ConcurrentHashMap<String?, MutableList<Mapping?>?>? = null
         private var engcache: ConcurrentHashMap<String?, MutableList<Mapping?>?>? = null
         private var emojicache: ConcurrentHashMap<String?, MutableList<Mapping?>?>? = null
         private var emojiCategoryPagesCache: MutableList<MutableList<String?>?>? = null
@@ -2929,7 +2647,7 @@ open class SearchServer(private val mContext: Context?) {
         /**
          * Store the mapping of typing code and mapped code from getMappingByCode on db  Jeremy '12,6,5
          */
-        private var coderemapcache: ConcurrentHashMap<String?, MutableList<String>?>? = null
+        @Volatile private var coderemapcache: ConcurrentHashMap<String?, MutableList<String>?>? = null
 
         /**
          * Signals whether the cache should be reset on the next operation.
@@ -2937,7 +2655,7 @@ open class SearchServer(private val mContext: Context?) {
          * @param resetCache true to trigger a cache reset.
          */
         @JvmStatic
-        fun resetCache(resetCache: Boolean) {
+        fun resetCache(resetCache: Boolean) = synchronized(cacheLock) {
             mResetCache = resetCache
             if (resetCache) {
                 emojiCategoryPagesCache = null
