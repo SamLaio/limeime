@@ -48,7 +48,7 @@
     
     <Row>
 		<Key limehd:codes="81" limehd:keyLabel="Q\n石" limehd:keyEdgeFlags="left" />
-		<Key limehd:codes="97" limehd:keyLabel="W\n山" />
+		<Key limehd:codes="87" limehd:keyLabel="W\n山" />
 		<Key limehd:codes="69" limehd:keyLabel="E\n一" />
 		<Key limehd:codes="82" limehd:keyLabel="R\n工" />
 		<Key limehd:codes="84" limehd:keyLabel="T\n糸" />

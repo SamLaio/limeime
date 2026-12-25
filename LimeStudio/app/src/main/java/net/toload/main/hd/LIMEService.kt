@@ -124,6 +124,7 @@ import net.toload.main.hd.keyboard.LIMEMetaKeyKeyListener
 import net.toload.main.hd.keepass.KeepassAutofillLock
 import net.toload.main.hd.keepass.LimeKeepassImeSelectActivity
 import net.toload.main.hd.keepass.LimeKeepassImeUnlockActivity
+import net.toload.main.hd.keepass.isKeepassImeEnabled
 import net.toload.main.hd.limedb.LimeDB
 import net.toload.main.hd.ui.LIMEPreference
 import net.toload.main.hd.voice.AndroidSpeechRecognizerAdapter
@@ -238,22 +239,14 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var mKeepassSelectedNotes: String = ""
     private var mKeepassSelectedImeFields: List<Pair<String, String>> = emptyList()
     private class KeepassTarget(editor: EditorInfo) {
-        private val app = editor.packageName
+        val app = editor.packageName
         private val id = editor.fieldId
         private val name = editor.fieldName
         private val type = editor.inputType
         private val hint = editor.hintText?.toString()
         private val label = editor.label?.toString()
         private val options = editor.imeOptions
-        val hasFieldIdentity = id > 0 || !name.isNullOrBlank()
         var session: InputConnection? = null
-            private set
-
-        fun confirm(connection: InputConnection) {
-            session = connection
-        }
-
-        fun isConfirmed(connection: InputConnection?) = session != null && session === connection
 
         fun matches(editor: EditorInfo?): Boolean = editor != null && !app.isNullOrBlank() &&
                 app == editor.packageName && id == editor.fieldId && name == editor.fieldName && type == editor.inputType &&
@@ -263,6 +256,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var mKeepassTarget: KeepassTarget? = null
     private var mKeepassSelectionReady = false
     private val mKeepassAutoLockHandler = Handler(Looper.getMainLooper())
+    private val mKeepassFinishInput = Runnable { clearKeepassSelection() }
     private val mKeepassAutoLockRunnable = Runnable {
         if (KeepassAutofillLock.isUnlocked(this)) {
             scheduleKeepassAutoLock()
@@ -613,7 +607,10 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             unregisterVoiceInputReceiver()
         }
         if (mKeepassPanel != null) restoreNormalKeyboardView()
-        if (mKeepassTarget?.session != null) clearKeepassSelection()
+        // 換欄時系統可能先結束舊連線，再啟動下一個欄位。
+        if (mKeepassTarget?.session != null) {
+            mKeepassAutoLockHandler.postDelayed(mKeepassFinishInput, 1000L)
+        }
         super.onFinishInput()
 
         // mFixedCandidateViewOn is always true, so this branch is never executed
@@ -727,6 +724,14 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         // The embedded candidate view is part of the inputView, so insets are handled automatically
     }
 
+    override fun onWindowHidden() {
+        if (mKeepassTarget?.session != null) {
+            clearKeepassSelection()
+            restoreNormalKeyboardView()
+        }
+        super.onWindowHidden()
+    }
+
     /**
      * This is the main point where we do our initialization of the input method
      * to begin operating on an application. At this point we have been bound to
@@ -741,12 +746,15 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             hasPhysicalKeyPressed = false
         }
         if (mKeepassPanel != null) restoreNormalKeyboardView()
+        // 指紋提示會短暫取得焦點，選取前由 syncKeepassPanel 核對輸入畫面。
         mKeepassTarget?.let { target ->
             if (target.session != null) {
-                if (!restarting || !target.isConfirmed(currentInputConnection) || !target.matches(attribute)) {
+                if (target.app != attribute.packageName) {
                     clearKeepassSelection()
+                } else {
+                    mKeepassTarget = KeepassTarget(attribute).apply { session = currentInputConnection }
                 }
-            } else if (attribute.packageName != packageName && !target.matches(attribute)) {
+            } else if (mKeepassSelectionReady && attribute.packageName != packageName && !target.matches(attribute)) {
                 clearKeepassSelection()
             }
         }
@@ -3989,13 +3997,6 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         showLimeToast(activeIMName)
     }
 
-    internal fun isKeepassImeEnabled(): Boolean {
-        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
-        val source = if (prefs.contains(KEY_KEEPASS_ENABLED)) prefs
-            else getSharedPreferences("keepass_settings", Context.MODE_PRIVATE)
-        return source.getBoolean(KEY_KEEPASS_ENABLED, false)
-    }
-
     private fun startKeepassImeFlow() {
         if (!isKeepassImeEnabled()) {
             DiagnosticLog.record(this, TAG, "startKeepassImeFlow() ignored; KeePass disabled")
@@ -4005,8 +4006,9 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         if (editor.packageName.isNullOrBlank()) return
         clearKeepassSelection()
         mKeepassTarget = KeepassTarget(editor)
-        DiagnosticLog.record(this, TAG, "startKeepassImeFlow() unlocked=${KeepassAutofillLock.isUnlocked(this)}")
-        if (KeepassAutofillLock.isUnlocked(this)) {
+        val unlocked = KeepassAutofillLock.isUnlocked(this)
+        DiagnosticLog.record(this, TAG, "startKeepassImeFlow() unlocked=$unlocked")
+        if (unlocked) {
             startKeepassSelection()
         } else {
             startKeepassUnlock()
@@ -4047,11 +4049,12 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
     private fun syncKeepassPanel(editor: EditorInfo?) {
         val target = mKeepassTarget ?: return
+        // 指紋提示也可能啟動沒有文字輸入的暫時編輯器。
+        if (!mKeepassSelectionReady && target.session == null && editor?.inputType == EditorInfo.TYPE_NULL) return
         // 選取結果可能早於原欄位恢復焦點，等待輸入法再次啟動。
         val matches = target.matches(editor)
         if (!matches && target.session == null && (editor == null || editor.packageName == packageName)) return
-        if (!matches || !isKeepassImeEnabled() ||
-            (target.session != null && !target.isConfirmed(currentInputConnection))) {
+        if (!matches || !isKeepassImeEnabled()) {
             clearKeepassSelection()
             restoreNormalKeyboardView()
             return
@@ -4061,22 +4064,18 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             handleKeepassLocked(KeepassAutofillLock.lockReasonAuto)
             return
         }
-        showKeepassFieldPanel(target)
-    }
-
-    private fun confirmKeepassField(target: KeepassTarget) {
         val ic = currentInputConnection
-        if (target !== mKeepassTarget || !mKeepassSelectionReady || !isKeepassImeEnabled() ||
-            !KeepassAutofillLock.isUnlocked(this) || !target.matches(currentInputEditorInfo) || ic == null) {
+        if (ic == null || (target.session != null && target.session !== ic)) {
             clearKeepassSelection()
             restoreNormalKeyboardView()
             return
         }
-        target.confirm(ic)
-        showKeepassFieldPanel(target)
+        mKeepassAutoLockHandler.removeCallbacks(mKeepassFinishInput)
+        target.session = ic
+        showKeepassFieldPanel()
     }
 
-    private fun showKeepassFieldPanel(target: KeepassTarget) {
+    private fun showKeepassFieldPanel() {
         val container = mCandidateInInputView ?: return
         val keyboard = mInputView ?: return
         val context = mThemeContext ?: this
@@ -4091,24 +4090,16 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                 setBackgroundColor(keyboardBackgroundColorForCurrentTheme)
             }
 
-        val pending = !target.hasFieldIdentity && target.session == null
         TextView(context).apply {
-            text = if (pending) getString(R.string.keepass_keyboard_confirm_hint)
-                else mKeepassSelectedTitle.ifBlank { getString(R.string.keepass_entry_default_title) }
+            text = mKeepassSelectedTitle.ifBlank { getString(R.string.keepass_entry_default_title) }
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setTextColor(keepassKeyboardTextColor())
             setPadding(0, 0, 0, dp(4f))
             panel.addView(this, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
-        if (pending) {
-            addKeepassControlRow(panel, listOf(
-                getString(R.string.keepass_keyboard_confirm_field) to { confirmKeepassField(target) }
-            ))
-        } else {
-            addKeepassInputControls(panel)
-        }
-        val controls = mutableListOf(
+        addKeepassInputControls(panel)
+        addKeepassControlRow(panel, listOf(
             getString(R.string.keepass_keyboard_return) to {
                 clearKeepassSelection()
                 restoreNormalKeyboardView()
@@ -4116,12 +4107,11 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             getString(R.string.keepass_keyboard_lock) to {
                 KeepassAutofillLock.lock(this@LIMEService)
                 handleKeepassLocked(KeepassAutofillLock.lockReasonManual)
+            },
+            getString(R.string.keepass_keyboard_enter) to {
+                runKeepassKeyAction { onKey(MY_KEYCODE_ENTER, null) }
             }
-        )
-        if (!pending) controls.add(getString(R.string.keepass_keyboard_enter) to {
-            runKeepassKeyAction { onKey(MY_KEYCODE_ENTER, null) }
-        })
-        addKeepassControlRow(panel, controls)
+        ))
 
         mKeepassPanel = panel
         container.addView(
@@ -4157,11 +4147,9 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                 },
                 getString(R.string.keepass_keyboard_next_field) to {
                     runKeepassKeyAction { sendTabKey() }
-                },
-                getString(R.string.keepass_keyboard_backspace) to {
-                    runKeepassKeyAction { handleBackspace() }
                 }
-            )
+            ),
+            includeBackspace = true
         )
     }
 
@@ -4179,23 +4167,78 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         }
     }
 
-    private fun addKeepassControlRow(panel: LinearLayout, controls: List<Pair<String, () -> Unit>>) {
+    private fun addKeepassControlRow(
+        panel: LinearLayout,
+        controls: List<Pair<String, () -> Unit>>,
+        includeBackspace: Boolean = false
+    ) {
         val context = mThemeContext ?: this
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        controls.forEach { (label, onClick) ->
+        fun addButton(label: String, onClick: () -> Unit): Button {
+            val button = createKeepassControlButton(label) {
+                if (panel === mKeepassPanel) onClick()
+            }
             row.addView(
-                createKeepassControlButton(label) {
-                    if (panel === mKeepassPanel) onClick()
-                },
+                button,
                 LinearLayout.LayoutParams(0, keepassKeyboardButtonHeight(), 1f).apply {
                     setMargins(dp(4f), dp(3f), dp(4f), dp(3f))
                 }
             )
+            return button
+        }
+        controls.forEach { (label, onClick) -> addButton(label, onClick) }
+        if (includeBackspace) {
+            val backspace = { runKeepassKeyAction { handleBackspace() } }
+            val button = addButton(getString(R.string.keepass_keyboard_backspace), backspace)
+            enableKeepassBackspaceRepeat(panel, button, backspace)
         }
         panel.addView(row, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+    }
+
+    private fun enableKeepassBackspaceRepeat(panel: View, button: Button, backspace: () -> Unit) {
+        val delay = resources.getInteger(R.integer.config_delay_before_key_repeat_start).toLong()
+        val interval = resources.getInteger(R.integer.config_key_repeat_interval).toLong()
+        var repeated = false
+        val repeat = object : Runnable, View.OnAttachStateChangeListener {
+            override fun run() {
+                if (panel !== mKeepassPanel || !button.isPressed || !button.isEnabled) return
+                repeated = true
+                backspace()
+                if (panel === mKeepassPanel && button.isPressed) {
+                    mKeepassAutoLockHandler.postDelayed(this, interval)
+                }
+            }
+
+            fun stop() {
+                button.isPressed = false
+                mKeepassAutoLockHandler.removeCallbacks(this)
+            }
+
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) = stop()
+        }
+        button.addOnAttachStateChangeListener(repeat)
+        button.setOnTouchListener { view, event ->
+            val inside = event.x >= 0 && event.x < view.width && event.y >= 0 && event.y < view.height
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    repeated = false
+                    view.isPressed = true
+                    mKeepassAutoLockHandler.postDelayed(repeat, delay)
+                }
+                MotionEvent.ACTION_MOVE -> if (!inside) repeat.stop()
+                MotionEvent.ACTION_UP -> {
+                    val click = inside && view.isPressed && !repeated
+                    repeat.stop()
+                    if (click) view.performClick()
+                }
+                else -> repeat.stop()
+            }
+            true
+        }
     }
 
     private fun createKeepassControlButton(label: String, onClick: () -> Unit): Button {
@@ -4247,7 +4290,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
 
     private fun canUseKeepassTarget(target: KeepassTarget, ic: InputConnection?): Boolean =
         mKeepassSelectionReady && isKeepassImeEnabled() && target.matches(currentInputEditorInfo) &&
-                (target.hasFieldIdentity || target.isConfirmed(ic))
+                ic != null && target.session === ic
 
     private inline fun runKeepassKeyAction(action: () -> Unit) {
         val target = mKeepassTarget
@@ -4278,8 +4321,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             keyDownUp(KeyEvent.KEYCODE_TAB, false, ic)
             showLimeToast(getString(R.string.keepass_entry_committed, label))
         } else {
-            if (!target.hasFieldIdentity && target === mKeepassTarget &&
-                (!target.isConfirmed(currentInputConnection) || !target.matches(currentInputEditorInfo))) {
+            if (target === mKeepassTarget &&
+                (target.session !== currentInputConnection || !target.matches(currentInputEditorInfo))) {
                 clearKeepassSelection()
                 restoreNormalKeyboardView()
             }
@@ -4318,6 +4361,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     }
 
     private fun clearKeepassSelection() {
+        mKeepassAutoLockHandler.removeCallbacks(mKeepassFinishInput)
         cancelKeepassAutoLock()
         mKeepassTarget = null
         mKeepassSelectionReady = false
@@ -6009,6 +6053,26 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         handleBackspace()
     }
 
+    override fun onLongPressEditShortcut(primaryCode: Int): Boolean {
+        val action = when (primaryCode) {
+            'a'.code, 'A'.code -> android.R.id.selectAll
+            'c'.code, 'C'.code -> android.R.id.copy
+            'v'.code, 'V'.code -> android.R.id.paste
+            else -> return false
+        }
+        if (mEmojiKeyboardShown || mLIMEPref?.getParameterBoolean("long_press_edit_shortcuts", false) != true) {
+            return false
+        }
+
+        val ic = currentInputConnection ?: return true
+        queryThread?.interrupt()
+        if (!tempEnglishWord.isNullOrEmpty()) resetTempEnglishWord()
+        finishComposing()
+        ic.performContextMenuAction(action)
+        // 編輯器不支援動作時也要吃掉長按，避免放開後輸入字母。
+        return true
+    }
+
     override fun moveCaretBy(steps: Int) {
         if (steps == 0 || mComposing == null || mComposing!!.length > 0) {
             return
@@ -6962,15 +7026,6 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         mKeepassImeReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent) {
                 when (intent.action) {
-                    LimeKeepassImeUnlockActivity.actionUnlockResult -> {
-                        if (mKeepassTarget != null && isKeepassImeEnabled() &&
-                            intent.getBooleanExtra(LimeKeepassImeUnlockActivity.extraUnlocked, false) &&
-                            KeepassAutofillLock.isUnlocked(this@LIMEService)) {
-                            startKeepassSelection()
-                        } else {
-                            clearKeepassSelection()
-                        }
-                    }
                     LimeKeepassImeSelectActivity.actionSelectResult -> {
                         if (mKeepassTarget == null || !isKeepassImeEnabled() ||
                             !KeepassAutofillLock.isUnlocked(this@LIMEService) ||
@@ -7003,17 +7058,17 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                         if (isInputViewShown) syncKeepassPanel(currentInputEditorInfo)
                     }
                     KeepassAutofillLock.actionLocked -> {
-                        handleKeepassLocked(
-                            intent.getStringExtra(KeepassAutofillLock.extraLockReason)
-                                ?: KeepassAutofillLock.lockReasonManual
-                        )
+                        val reason = intent.getStringExtra(KeepassAutofillLock.extraLockReason)
+                            ?: KeepassAutofillLock.lockReasonManual
+                        // 開始解鎖時檢查到上次逾時，舊的廣播不得取消剛建立的回填目標。
+                        if (reason == KeepassAutofillLock.lockReasonAuto && !mKeepassSelectionReady) return
+                        handleKeepassLocked(reason)
                     }
                 }
             }
         }
 
         val filter = IntentFilter().apply {
-            addAction(LimeKeepassImeUnlockActivity.actionUnlockResult)
             addAction(LimeKeepassImeSelectActivity.actionSelectResult)
             addAction(KeepassAutofillLock.actionLocked)
         }
@@ -7342,7 +7397,6 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         private const val EMOJI_PANEL_GLYPH_SIZE = 28
         private const val ACTION_VOICE_RESULT = "net.toload.main.hd.VOICE_INPUT_RESULT"
         private const val EXTRA_RECOGNIZED_TEXT = "recognized_text"
-        private const val KEY_KEEPASS_ENABLED = "enabled"
         private const val KEEPASS_FIELD_BUTTONS_PER_ROW = 5
 
         private val FALLBACK_EMOJI_CATEGORIES = arrayOf<Array<String?>?>(

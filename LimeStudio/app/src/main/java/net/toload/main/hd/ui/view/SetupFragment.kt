@@ -28,6 +28,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.Manifest
 import android.net.Uri
 import android.os.Build
@@ -114,6 +115,17 @@ class SetupFragment : Fragment() {
         voicePermissionTitle = rootView.findViewById<TextView>(R.id.voicePermissionTitle)
         voicePermissionDetail = rootView.findViewById<TextView>(R.id.voicePermissionDetail)
         voicePermissionButton = rootView.findViewById<MaterialButton?>(R.id.voicePermissionButton)
+
+        val context = requireContext()
+        try {
+            val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            if (!version.isNullOrBlank()) {
+                val label = requireNotNull(rootView.findViewById<TextView>(R.id.txtAppVersion))
+                label.text = getString(R.string.app_display_version, version)
+            }
+        } catch (e: PackageManager.NameNotFoundException) {
+            Log.w(TAG, "無法取得已安裝的版本", e)
+        }
 
         btnSystemSettings!!.setOnClickListener(View.OnClickListener { v: View? ->
             showInputMethodSettingsPage(

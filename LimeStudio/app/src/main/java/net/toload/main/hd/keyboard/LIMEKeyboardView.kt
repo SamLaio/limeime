@@ -73,7 +73,7 @@ open class LIMEKeyboardView : LIMEKeyboardBaseView {
             keyboardActionListener.onKey(KEYCODE_SPACE_LONGPRESS, null, 0, 0)
             true
         } else {
-            super.onLongPress(key)
+            keyboardActionListener.onLongPressEditShortcut(key.codes[0]) || super.onLongPress(key)
         }
     }
 

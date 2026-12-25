@@ -276,7 +276,7 @@
 
     <!-- String formatting templates -->
     <string name="download_button_with_count">%1$s (%2$s)</string>
-    <string name="app_display_version">v0.4.1</string>
+    <string name="app_display_version">v%1$s</string>
     <string name="source_version_value">v6.1.18</string>
     <string name="version_format">v%1$s - %2$d</string>
     <string name="related_word_format">%1$s%2$s</string>
@@ -290,7 +290,7 @@
     <string name="title_lime_preference">喜好設定</string>
     <string name="nav_keepass">KeePass</string>
     <string name="title_keepass">KeePass</string>
-    <string name="keepass_description">內建 KeePass 功能會在 Lime-Sam 輸入法內實作，參考 KeePass2Android 的資料庫與解鎖流程，但不呼叫外部 App。</string>
+    <string name="keepass_description">啟用並設定資料庫後，長按空白鍵選擇 KeePass。解鎖後選一筆記錄，點選欄位按鈕即可填入。在同一個 App 連續換欄時可沿用這筆記錄。長按退格鍵可連續刪除。</string>
     <string name="keepass_enable_title">KeePass</string>
     <string name="keepass_enable_summary">啟用 KeePass</string>
     <string name="keepass_autofill_service_label">Lime-Sam KeePass</string>
@@ -306,8 +306,6 @@
     <string name="keepass_keyboard_loading">正在讀取 KeePass 資料庫…</string>
     <string name="keepass_keyboard_locked">請先解鎖 KeePass</string>
     <string name="keepass_keyboard_return">返回原鍵盤</string>
-    <string name="keepass_keyboard_confirm_hint">無法自動識別此欄位。請確認游標位於要填入的欄位，再點選「確認目前欄位」，或點選「返回原鍵盤」取消。</string>
-    <string name="keepass_keyboard_confirm_field">確認目前欄位</string>
     <string name="keepass_keyboard_switch_entry">切換</string>
     <string name="keepass_keyboard_backspace">⌫</string>
     <string name="keepass_keyboard_next_field">下一欄</string>
@@ -457,6 +455,8 @@
     <string name="enable_emoji_position_dialog_title">設定顯示位置</string>
     <string name="persistent_language_mode">記憶中英模式</string>
     <string name="persistent_language_mode_summary">下次切換前保持中英模式</string>
+    <string name="long_press_edit_shortcuts">長按字母鍵編輯文字</string>
+    <string name="long_press_edit_shortcuts_summary">長按 A 全選、C 複製、V 貼上</string>
     <string name="number_row_in_english">數字列英文鍵盤</string>
     <string name="number_row_in_english_summary">在英文鍵盤顯示數字列(5列鍵盤)</string>
     <string name="disable_software_keyboard">關閉軟體鍵盤顯示</string>

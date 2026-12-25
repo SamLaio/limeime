@@ -9,14 +9,16 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.content.res.XmlResourceParser
 import android.media.AudioManager
+import android.os.SystemClock
 import android.os.Vibrator
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
 import androidx.core.os.ConfigurationCompat
 import androidx.preference.PreferenceManager
 import androidx.test.platform.app.InstrumentationRegistry
@@ -25,6 +27,7 @@ import net.toload.main.hd.candidate.CandidateView
 import net.toload.main.hd.global.LIME
 import net.toload.main.hd.keepass.KeepassAutofillLock
 import net.toload.main.hd.keepass.LimeKeepassImeSelectActivity
+import net.toload.main.hd.keepass.LimeKeepassImeUnlockActivity
 import net.toload.main.hd.global.LIMEPreferenceManager
 import net.toload.main.hd.global.LIMEUtilities
 import net.toload.main.hd.data.ImConfig
@@ -42,6 +45,8 @@ import java.util.ArrayList
 import java.util.LinkedList
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.*
 import org.mockito.Mockito.*
@@ -4642,13 +4647,16 @@ open class LIMEServiceTest {
                 .putStringArrayListExtra(LimeKeepassImeSelectActivity.extraImeFieldValues, arrayListOf("0000")))
         }
 
+        val launches = mutableListOf<String?>()
+
         override fun startActivity(intent: Intent) {
-            assertEquals(LimeKeepassImeSelectActivity::class.java.name, intent.component?.className)
+            launches.add(intent.component?.className)
         }
 
         fun openSelector(info: EditorInfo) {
             start(info)
             onKey(LIMEKeyboardView.KEYCODE_KEEPASS, null)
+            assertEquals(LimeKeepassImeSelectActivity::class.java.name, launches.last())
             assertNotNull(getPrivateField<Any?>(this, "mKeepassTarget"))
             onFinishInput()
             start(fieldInfo(42, packageName))
@@ -4663,7 +4671,6 @@ open class LIMEServiceTest {
 
         fun select(info: EditorInfo): View {
             returnFromSelector(info)
-            if (info.fieldId <= 0 && info.fieldName.isNullOrBlank()) confirmationButton().performClick()
             return passwordButton()
         }
 
@@ -4676,15 +4683,6 @@ open class LIMEServiceTest {
 
         fun passwordButton() = buttons().single { it.text == getString(R.string.keepass_entry_password) }
 
-        fun confirmationButton(): Button {
-            val target = getPrivateField<Any>(this, "mKeepassTarget")
-            assertNull(getPrivateField<Any?>(target, "session"))
-            assertEquals(getString(R.string.keepass_keyboard_confirm_hint), (panel.getChildAt(0) as TextView).text.toString())
-            assertEquals(listOf(R.string.keepass_keyboard_confirm_field, R.string.keepass_keyboard_return,
-                R.string.keepass_keyboard_lock).map { getString(it) }, buttons().map { it.text.toString() })
-            return buttons().first()
-        }
-
         fun assertCleared() {
             assertNull(getPrivateField<Any?>(this, "mKeepassTarget"))
             assertFalse(getPrivateField<Boolean>(this, "mKeepassSelectionReady"))
@@ -4694,27 +4692,99 @@ open class LIMEServiceTest {
         }
     }
 
-    private fun withSelectionService(test: SelectionService.() -> Unit) = runOnMainAndRethrow {
-        val service = SelectionService()
-        attachTargetContext(service)
+    private fun withSelectionService(onMain: Boolean = true, test: SelectionService.() -> Unit) {
+        lateinit var service: SelectionService
+        runOnMainAndRethrow {
+            service = SelectionService()
+            attachTargetContext(service)
+            service.onCreate()
+        }
         val prefs = PreferenceManager.getDefaultSharedPreferences(service)
         val enabled = prefs.all["enabled"] as Boolean?
         val unlocked = "keepass_autofill_unlocked_at"
         val previous = prefs.all[unlocked] as Long?
-        service.onCreate()
         try {
-            service.onInitializeInterface()
-            service.onCreateInputView()
-            prefs.edit().putBoolean("enabled", true).commit()
-            KeepassAutofillLock.markUnlocked(service)
-            service.test()
+            runOnMainAndRethrow {
+                service.onInitializeInterface()
+                service.onCreateInputView()
+                prefs.edit().putBoolean("enabled", true).commit()
+                KeepassAutofillLock.markUnlocked(service)
+                if (onMain) service.test()
+            }
+            if (!onMain) service.test()
         } finally {
-            service.onDestroy()
+            runOnMainAndRethrow { service.onDestroy() }
             prefs.edit().apply {
                 if (enabled == null) remove("enabled") else putBoolean("enabled", enabled)
                 if (previous == null) remove(unlocked) else putLong(unlocked, previous)
             }.commit()
         }
+    }
+
+    @Test
+    fun keepassUnlockOpensSelectorOnce() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val prefs = PreferenceManager.getDefaultSharedPreferences(instrumentation.targetContext)
+        val enabled = prefs.all["enabled"] as Boolean?
+        val unlocked = "keepass_autofill_unlocked_at"
+        val previous = prefs.all[unlocked] as Long?
+        val monitor = instrumentation.addMonitor(LimeKeepassImeSelectActivity::class.java.name, null, true)
+        try {
+            prefs.edit().putBoolean("enabled", true).putLong(unlocked, System.currentTimeMillis()).commit()
+            ActivityScenario.launch(LimeKeepassImeUnlockActivity::class.java).use {
+                assertEquals(1, monitor.hits)
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            prefs.edit().apply {
+                if (enabled == null) remove("enabled") else putBoolean("enabled", enabled)
+                if (previous == null) remove(unlocked) else putLong(unlocked, previous)
+            }.commit()
+        }
+    }
+
+    @Test
+    fun expiredKeepassUnlockRetainsTargetUntilSelectionOrCancellation() = withSelectionService {
+        val receiver = getPrivateField<android.content.BroadcastReceiver>(this, "mKeepassImeReceiver")
+        val expired = Intent(KeepassAutofillLock.actionLocked)
+            .putExtra(KeepassAutofillLock.extraLockReason, KeepassAutofillLock.lockReasonAuto)
+        start(fieldInfo(0))
+        PreferenceManager.getDefaultSharedPreferences(this).edit().putLong("keepass_autofill_unlocked_at", 1L).commit()
+        onKey(LIMEKeyboardView.KEYCODE_KEEPASS, null)
+        assertEquals(listOf(LimeKeepassImeUnlockActivity::class.java.name), launches)
+        receiver.onReceive(this, expired)
+        onFinishInput()
+        // 指紋提示取得焦點後，系統也可能啟動輸入畫面。
+        editor = fieldInfo(123, "test.prompt").apply { inputType = EditorInfo.TYPE_NULL }
+        onStartInput(editor, false)
+        assertNotNull(getPrivateField<Any?>(this, "mKeepassTarget"))
+        onStartInputView(editor, false)
+        assertNull(getPrivateField<View?>(this, "mKeepassPanel"))
+        onFinishInput()
+        KeepassAutofillLock.markUnlocked(this)
+        start(fieldInfo(42, packageName))
+        result(true)
+        assertNull(getPrivateField<View?>(this, "mKeepassPanel"))
+        onFinishInput()
+        start(fieldInfo(0))
+        assertNotNull(passwordButton())
+        receiver.onReceive(this, expired)
+        assertCleared()
+        openSelector(fieldInfo(-1))
+        receiver.onReceive(this, Intent(KeepassAutofillLock.actionLocked))
+        assertCleared()
+        openSelector(fieldInfo(-1))
+        result(false)
+        assertCleared()
+        openSelector(fieldInfo(-1))
+        start(fieldInfo(-1, "test.other"))
+        assertCleared()
+        result(true)
+        start(fieldInfo(-1))
+        assertCleared()
+        select(fieldInfo(-1))
+        start(fieldInfo(123, "test.prompt").apply { inputType = EditorInfo.TYPE_NULL })
+        assertCleared()
     }
 
     private fun checkAnonymousReturn(resultFirst: Boolean) = withSelectionService {
@@ -4727,38 +4797,37 @@ open class LIMEServiceTest {
             connection = other
             start(fieldInfo(id))
             if (!resultFirst) result(true)
-            confirmationButton()
+            assertNotNull(passwordButton())
             assertTrue(messages.isEmpty())
-            LIMEService::class.java.getDeclaredMethod("commitKeepassField", String::class.java, String::class.java)
-                .apply { isAccessible = true }.invoke(this, getString(R.string.keepass_entry_password), "123")
             verify(other, never()).commitText(any(CharSequence::class.java), anyInt())
             verify(other, never()).sendKeyEvent(any(KeyEvent::class.java))
-            assertTrue(messages.isEmpty())
-            assertCleared()
+            passwordButton().performClick()
+            verify(other).commitText("123", 1)
+            messages.clear()
         }
     }
 
     @Test
-    fun anonymousReturnAfterResultRequiresConfirmation() = checkAnonymousReturn(resultFirst = true)
+    fun anonymousReturnAfterResultShowsFields() = checkAnonymousReturn(resultFirst = true)
 
     @Test
-    fun anonymousReturnBeforeResultRequiresConfirmation() = checkAnonymousReturn(resultFirst = false)
+    fun anonymousReturnBeforeResultShowsFields() = checkAnonymousReturn(resultFirst = false)
 
     @Test
-    fun pendingAnonymousRotationStillRequiresConfirmation() = withSelectionService {
+    fun anonymousRotationRejectsOldButtons() = withSelectionService {
         val ic = connection!!
         returnFromSelector(fieldInfo(-1))
         val oldPanel = panel
-        val oldConfirm = confirmationButton()
+        val oldPassword = passwordButton()
         val oldLock = buttons().single { it.text == getString(R.string.keepass_keyboard_lock) }
         onConfigurationChanged(Configuration(resources.configuration).apply {
             orientation = Configuration.ORIENTATION_LANDSCAPE
         })
         assertNotSame(oldPanel, panel)
-        oldConfirm.performClick()
+        oldPassword.performClick()
         oldLock.performClick()
         assertTrue(KeepassAutofillLock.isUnlocked(this))
-        confirmationButton()
+        assertNotNull(passwordButton())
         buttons().single { it.text == getString(R.string.keepass_keyboard_lock) }.performClick()
         assertFalse(KeepassAutofillLock.isUnlocked(this))
         assertCleared()
@@ -4810,16 +4879,14 @@ open class LIMEServiceTest {
     }
 
     @Test
-    fun anonymousConfirmationFillsOnlyCurrentField() = withSelectionService {
+    fun anonymousFillAdvancesAndKeepsFieldsForNextConnection() = withSelectionService {
         val first = connection!!
         val second = mock(InputConnection::class.java)
         `when`(first.commitText("123", 1)).thenReturn(true)
         returnFromSelector(fieldInfo(-1))
-        val confirm = confirmationButton()
         verify(first, never()).commitText(any(CharSequence::class.java), anyInt())
         verify(first, never()).sendKeyEvent(any(KeyEvent::class.java))
         assertTrue(messages.isEmpty())
-        confirm.performClick()
         val password = passwordButton()
         assertTrue(buttons().all { it.isEnabled })
         assertTrue(buttons().any { it.text == "測試卡號" })
@@ -4832,18 +4899,94 @@ open class LIMEServiceTest {
         assertTrue(events.allValues.all { it.keyCode == KeyEvent.KEYCODE_TAB })
         assertEquals(listOf(getString(R.string.keepass_entry_committed, getString(R.string.keepass_entry_password))), messages)
         messages.clear()
+        onFinishInput()
         connection = second
-        start(fieldInfo(-1))
-        assertCleared()
-        confirm.performClick()
+        start(fieldInfo(-1).apply { inputType = EditorInfo.TYPE_CLASS_TEXT or EditorInfo.TYPE_TEXT_VARIATION_PASSWORD })
         password.performClick()
         verify(second, never()).commitText(any(CharSequence::class.java), anyInt())
         verify(second, never()).sendKeyEvent(any(KeyEvent::class.java))
         assertTrue(messages.isEmpty())
+        buttons().single { it.text == getString(R.string.keepass_entry_username) }.performClick()
+        verify(second).commitText("user", 1)
     }
 
     @Test
-    fun confirmedAnonymousConnectionChangeBlocksTab() = withSelectionService {
+    fun keepassBackspaceRepeatsOnlyWhileHeld() = withSelectionService(onMain = false) {
+        lateinit var key: Button
+        var downTime = 0L
+        fun touch(action: Int, x: Float = 10f) {
+            val now = SystemClock.uptimeMillis()
+            if (action == MotionEvent.ACTION_DOWN) downTime = now
+            val event = MotionEvent.obtain(downTime, now, action, x, 10f, 0)
+            try {
+                assertTrue(key.dispatchTouchEvent(event))
+            } finally {
+                event.recycle()
+            }
+        }
+
+        val delay = resources.getInteger(R.integer.config_delay_before_key_repeat_start)
+        val interval = resources.getInteger(R.integer.config_key_repeat_interval)
+        val held = CountDownLatch(3)
+        var deletes = 0
+        var atRelease = 0
+        runOnMainAndRethrow {
+            select(fieldInfo(1))
+            key = buttons().single { it.text == getString(R.string.keepass_keyboard_backspace) }
+            key.layout(0, 0, 100, 100)
+            doAnswer {
+                val event = it.getArgument<KeyEvent>(0)
+                if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_DEL) {
+                    deletes++
+                    if (deletes > 2) held.countDown()
+                }
+                true
+            }.`when`(connection!!).sendKeyEvent(any(KeyEvent::class.java))
+            key.performClick()
+            assertEquals(1, deletes)
+            touch(MotionEvent.ACTION_DOWN)
+            touch(MotionEvent.ACTION_UP)
+            assertEquals(2, deletes)
+            touch(MotionEvent.ACTION_DOWN)
+            assertEquals(2, deletes)
+        }
+        assertTrue("長按應連續送出退格鍵", held.await(3, TimeUnit.SECONDS))
+        runOnMainAndRethrow {
+            atRelease = deletes
+            touch(MotionEvent.ACTION_UP)
+            assertEquals(atRelease, deletes)
+        }
+        SystemClock.sleep(3L * interval)
+        runOnMainAndRethrow {
+            assertEquals(atRelease, deletes)
+            touch(MotionEvent.ACTION_DOWN)
+            touch(MotionEvent.ACTION_MOVE, -1f)
+            touch(MotionEvent.ACTION_UP)
+            touch(MotionEvent.ACTION_DOWN)
+            touch(MotionEvent.ACTION_CANCEL)
+        }
+        SystemClock.sleep(delay + 3L * interval)
+        runOnMainAndRethrow {
+            assertEquals(atRelease, deletes)
+            touch(MotionEvent.ACTION_DOWN)
+            start(fieldInfo(2))
+            touch(MotionEvent.ACTION_UP)
+            assertNotNull(panel)
+            key = buttons().single { it.text == getString(R.string.keepass_keyboard_backspace) }
+            key.layout(0, 0, 100, 100)
+            touch(MotionEvent.ACTION_DOWN)
+            connection = mock(InputConnection::class.java)
+        }
+        SystemClock.sleep(delay + 3L * interval)
+        runOnMainAndRethrow {
+            assertCleared()
+            assertEquals(atRelease, deletes)
+            verify(connection!!, never()).sendKeyEvent(any(KeyEvent::class.java))
+        }
+    }
+
+    @Test
+    fun anonymousConnectionChangeBlocksTab() = withSelectionService {
         val first = connection!!
         val second = mock(InputConnection::class.java)
         for (key in listOf(R.string.keepass_keyboard_next_field, R.string.keepass_keyboard_backspace,
@@ -4867,33 +5010,33 @@ open class LIMEServiceTest {
     }
 
     @Test
-    fun anonymousConfirmationRechecksTargetAndUnlock() = withSelectionService {
+    fun anonymousFillRechecksTargetAndUnlock() = withSelectionService {
         val first = connection!!
         returnFromSelector(fieldInfo(0))
-        val cancelled = confirmationButton()
+        val cancelled = passwordButton()
         buttons().single { it.text == getString(R.string.keepass_keyboard_return) }.performClick()
         assertCleared()
         cancelled.performClick()
         assertCleared()
         returnFromSelector(fieldInfo(0))
         editor.hintText = "別欄"
-        confirmationButton().performClick()
+        passwordButton().performClick()
         assertCleared()
         returnFromSelector(fieldInfo(0))
         connection = null
-        confirmationButton().performClick()
+        passwordButton().performClick()
         assertCleared()
         connection = first
         returnFromSelector(fieldInfo(0))
         PreferenceManager.getDefaultSharedPreferences(this).edit().putLong("keepass_autofill_unlocked_at", 1L).commit()
-        confirmationButton().performClick()
+        passwordButton().performClick()
         assertCleared()
         verify(first, never()).commitText(any(CharSequence::class.java), anyInt())
         verify(first, never()).sendKeyEvent(any(KeyEvent::class.java))
     }
 
     @Test
-    fun anonymousSelectionCannotFollowAnotherSession() = withSelectionService {
+    fun keepassSelectionFollowsOnlyContinuousInputInSameApp() = withSelectionService {
         val rotation = connection!!
         select(fieldInfo(-1))
         onConfigurationChanged(Configuration(resources.configuration).apply {
@@ -4902,6 +5045,7 @@ open class LIMEServiceTest {
         passwordButton().performClick()
         verify(rotation).commitText("123", 1)
         onFinishInput()
+        getPrivateField<Runnable>(this, "mKeepassFinishInput").run()
         assertCleared()
 
         val first = mock(InputConnection::class.java)
@@ -4912,10 +5056,11 @@ open class LIMEServiceTest {
             start(fieldInfo(id), true)
             val old = passwordButton()
             start(fieldInfo(id))
-            assertCleared()
+            assertNotSame(old, passwordButton())
             old.performClick()
             val finished = select(fieldInfo(id))
             onFinishInput()
+            onWindowHidden()
             assertCleared()
             start(fieldInfo(id))
             assertCleared()
@@ -4924,7 +5069,7 @@ open class LIMEServiceTest {
         select(fieldInfo(0))
         connection = second
         start(fieldInfo(0), true)
-        assertCleared()
+        assertNotNull(passwordButton())
         connection = first
         val button = select(fieldInfo(-1))
         connection = second
@@ -4935,10 +5080,10 @@ open class LIMEServiceTest {
         start(fieldInfo(0).apply { fieldName = "username" })
         assertNotNull(passwordButton())
         start(fieldInfo(0).apply { fieldName = "password" })
-        assertCleared()
+        assertNotNull(passwordButton())
         select(fieldInfo(7))
         start(fieldInfo(8))
-        assertCleared()
+        assertNotNull(passwordButton())
         select(fieldInfo(0))
         start(fieldInfo(0, "test.other"))
         assertCleared()
@@ -4966,16 +5111,19 @@ open class LIMEServiceTest {
         messages.clear()
         connection = null
         button.performClick()
+        assertCleared()
         verify(ic, never()).commitText("123", 1)
         connection = ic
         `when`(ic.commitText("123", 1)).thenReturn(false).thenAnswer { connection = replacement; true }.thenReturn(true)
-        button.performClick()
-        button.performClick()
-        assertEquals(listOf(failed, failed, failed), messages)
+        val retry = select(fieldInfo(7))
+        retry.performClick()
+        retry.performClick()
+        assertCleared()
+        assertEquals(listOf(failed, failed), messages)
         verify(ic, never()).sendKeyEvent(any(KeyEvent::class.java))
         verify(replacement, never()).sendKeyEvent(any(KeyEvent::class.java))
         connection = ic
-        button.performClick()
+        select(fieldInfo(7)).performClick()
         val events = org.mockito.ArgumentCaptor.forClass(KeyEvent::class.java)
         verify(ic, times(2)).sendKeyEvent(events.capture())
         assertEquals(listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP), events.allValues.map { it.action })
@@ -6275,6 +6423,44 @@ open class LIMEServiceTest {
 
         }
     }
+    @Test
+    fun longPressEditShortcutsFollowPreferenceAndConsumeOnlyACV() = withTestIme {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        val key = "long_press_edit_shortcuts"
+        val original = prefs.all[key] as Boolean?
+        try {
+            prefs.edit().remove(key).apply()
+            assertFalse(onLongPressEditShortcut('a'.code))
+            prefs.edit().putBoolean(key, true).apply()
+            assertFalse(onLongPressEditShortcut('x'.code))
+            set("mEmojiKeyboardShown", true)
+            assertFalse(onLongPressEditShortcut('v'.code))
+            set("mEmojiKeyboardShown", false)
+
+            val composing = field<StringBuilder>("mComposing")
+            composing.append("abc")
+            val order = inOrder(connection)
+            for (letter in "aAcCvV") {
+                assertTrue(onLongPressEditShortcut(letter.code))
+                val action = when (letter.lowercaseChar()) {
+                    'a' -> android.R.id.selectAll
+                    'c' -> android.R.id.copy
+                    else -> android.R.id.paste
+                }
+                order.verify(connection).performContextMenuAction(action)
+            }
+            assertTrue(composing.isEmpty())
+            prefs.edit().putBoolean(key, false).apply()
+            assertFalse(onLongPressEditShortcut('c'.code))
+            verify(connection, times(6)).performContextMenuAction(anyInt())
+            verify(connection, never()).commitText(any(), anyInt())
+            verify(connection, never()).sendKeyEvent(any())
+        } finally {
+            if (original == null) prefs.edit().remove(key).apply()
+            else prefs.edit().putBoolean(key, original).apply()
+        }
+    }
+
     @Test
     fun test_5_13_1_7_MoveCaretByDispatchesDpadOnlyWhenNotComposing() {
         open class TestableLIMEService(private var inputConnection: InputConnection?) : LIMEService() {

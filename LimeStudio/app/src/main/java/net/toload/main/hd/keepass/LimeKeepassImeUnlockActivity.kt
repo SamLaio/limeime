@@ -1,5 +1,6 @@
 package net.toload.main.hd.keepass
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -9,6 +10,13 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.preference.PreferenceManager
 import net.toload.main.hd.R
+
+internal fun Context.isKeepassImeEnabled(): Boolean {
+    val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+    val source = if (prefs.contains("enabled")) prefs
+        else getSharedPreferences("keepass_settings", Context.MODE_PRIVATE)
+    return source.getBoolean("enabled", false)
+}
 
 class LimeKeepassImeUnlockActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,17 +81,26 @@ class LimeKeepassImeUnlockActivity : FragmentActivity() {
     }
 
     private fun finishWithResult(unlocked: Boolean) {
+        if (isFinishing || isDestroyed) return
+        if (unlocked && isKeepassImeEnabled() && KeepassAutofillLock.isUnlocked(this)) {
+            try {
+                // 趁解鎖畫面仍在前景直接開啟清單，避免輸入法從背景啟動被攔截。
+                startActivity(Intent(this, LimeKeepassImeSelectActivity::class.java))
+                finish()
+                return
+            } catch (e: RuntimeException) {
+                Toast.makeText(this, getString(R.string.keepass_open_database_failed, e.message.orEmpty()), Toast.LENGTH_SHORT).show()
+            }
+        }
         sendBroadcast(
-            Intent(actionUnlockResult)
+            Intent(LimeKeepassImeSelectActivity.actionSelectResult)
                 .setPackage(packageName)
-                .putExtra(extraUnlocked, unlocked),
+                .putExtra(LimeKeepassImeSelectActivity.extraSelected, false),
         )
         finish()
     }
 
     companion object {
-        const val actionUnlockResult = "net.toload.main.hd.keepass.action.IME_UNLOCK_RESULT"
-        const val extraUnlocked = "net.toload.main.hd.keepass.extra.IME_UNLOCKED"
         private const val keyFingerprint = "fingerprint_enabled"
     }
 }
