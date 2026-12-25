@@ -2,9 +2,11 @@
 
 package net.toload.main.hd
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.content.res.XmlResourceParser
@@ -4718,6 +4720,17 @@ open class LIMEServiceTest {
                 if (enabled == null) remove("enabled") else putBoolean("enabled", enabled)
                 if (previous == null) remove(unlocked) else putLong(unlocked, previous)
             }.commit()
+        }
+    }
+
+    @Test
+    fun keepassImeActivitiesStayOutOfSettingsTask() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (activity in listOf(LimeKeepassImeUnlockActivity::class.java, LimeKeepassImeSelectActivity::class.java)) {
+            val info = context.packageManager.getActivityInfo(ComponentName(context, activity), 0)
+            assertTrue(activity.name, info.taskAffinity.isNullOrEmpty())
+            assertFalse(activity.name, info.exported)
+            assertTrue(activity.name, info.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS != 0)
         }
     }
 

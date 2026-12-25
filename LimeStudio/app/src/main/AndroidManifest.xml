@@ -124,14 +124,17 @@
             android:exported="false"
             android:theme="@style/AppTheme" />
 
+        <!-- 從鍵盤啟動時避開設定頁的工作堆疊，讓選取或取消後回到原表單。 -->
         <activity
             android:name=".keepass.LimeKeepassImeUnlockActivity"
+            android:taskAffinity=""
             android:excludeFromRecents="true"
             android:exported="false"
             android:theme="@style/AppTheme" />
 
         <activity
             android:name=".keepass.LimeKeepassImeSelectActivity"
+            android:taskAffinity=""
             android:excludeFromRecents="true"
             android:exported="false"
             android:theme="@style/AppTheme" />
