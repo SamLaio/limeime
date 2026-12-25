@@ -79,8 +79,9 @@ open class SearchServerTest {
             searchServer.initialCache()
             searchServer.setTableName(LIME.DB_TABLE_PHONETIC, true, true)
         } catch (ignore: Exception) {
-
         }
+        getStatic<Thread?>("prefetchThread", Thread::class.java)?.join(3000)
+        searchServer.initialCache()
         var prefs: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(appContext)
         prefs.edit().putString("phonetic_keyboard_type", LIME.DB_TABLE_PHONETIC).apply()
         prefs.edit().putBoolean("smart_chinese_input", true).apply()
@@ -96,7 +97,7 @@ open class SearchServerTest {
     @Suppress("UNCHECKED_CAST")
     private fun <T> getStatic(field: String, type: Class<*>): T {
         try {
-            var f: Field = SearchServer::class.java.getDeclaredField(field)
+            val f = SearchServer::class.java.getDeclaredField(if (field == "tablename") "tablename\$1" else field)
             f.setAccessible(true)
             return f.get(null) as T
         } catch (e: Exception) {
@@ -105,7 +106,7 @@ open class SearchServerTest {
     }
     private fun setStatic(field: String, value: Any?) {
         try {
-            var f: Field = SearchServer::class.java.getDeclaredField(field)
+            val f = SearchServer::class.java.getDeclaredField(if (field == "tablename") "tablename\$1" else field)
             f.setAccessible(true)
             f.set(null, value)
         } catch (e: Exception) {
@@ -136,13 +137,14 @@ open class SearchServerTest {
             throw AssertionError(e)
         }
     }
-    private fun setLearnPhraseForTest(enabled: Boolean): Any {
-        var originalPref: Any = getInstanceField(searchServer, "mLIMEPref", Any::class.java)
-        var mockPref: LIMEPreferenceManager = mock(LIMEPreferenceManager::class.java)
-        `when`(mockPref.getLearnPhrase()).thenReturn(enabled)
-        `when`(mockPref.getParameterString(anyString(), anyString())).thenReturn(LIME.IM_PHONETIC_KEYBOARD_PHONETIC)
-        setInstanceField(searchServer, "mLIMEPref", mockPref)
-        return originalPref
+    private fun setLearnPhraseForTest(enabled: Boolean): () -> Unit {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(appContext)
+        val previous = prefs.all["learn_phrase"] as Boolean?
+        prefs.edit().putBoolean("learn_phrase", enabled).apply()
+        return {
+            if (previous == null) prefs.edit().remove("learn_phrase").apply()
+            else prefs.edit().putBoolean("learn_phrase", previous).apply()
+        }
     }
     private fun callMakeRunTimeSuggestion(code: String, list: MutableList<Mapping?>) {
         try {
@@ -162,10 +164,10 @@ open class SearchServerTest {
             throw AssertionError(e)
         }
     }
-    private fun invokePrivate(methodName: String, paramTypes: Array<Class<*>>, vararg params: Any?): Any? {
+    private fun invokePrivate(methodName: String, paramTypes: Array<Class<*>>, params: Array<out Any?>): Any? {
         var method: java.lang.reflect.Method = searchServer.javaClass.getDeclaredMethod(methodName, *paramTypes)
         method.setAccessible(true)
-        return method.invoke(searchServer, params)
+        return method.invoke(searchServer, *params)
     }
     private open class StubLimeDBSuccess : LimeDB {
         var invoked: Boolean = false
@@ -188,20 +190,25 @@ open class SearchServerTest {
         constructor(ctx: Context) : super(ctx) {
         }
         override fun getMappingByCode(code: String, physical: Boolean, getAllRecords: Boolean): MutableList<Mapping?> {
-            var r: MutableList<Mapping?> = responses.get(code)!!
-            return (if ((r == null)) ArrayList() else r)
+            return responses[code] ?: ArrayList()
         }
         override fun isRelatedPhraseExist(pword: String?, cword: String?): Mapping? {
             return related
         }
+        override fun addOrUpdateMappingRecord(table: String, code: String, word: String, score: Int) {
+            addOrUpdateMappingRecord(code, word)
+        }
         override fun addOrUpdateMappingRecord(code: String, word: String) {
             added.add(Pair(code, word))
-            if ((latch != null)) {
+            if (::latch.isInitialized) {
                 latch.countDown()
             }
         }
         override fun getCodeListStringByWord(word: String?): String? {
             return codeListResponse
+        }
+        override fun addScore(mapping: Mapping?, table: String) {
+            addScore(mapping)
         }
         override fun addScore(mapping: Mapping?) {
             addScoreCalled = true
@@ -823,7 +830,6 @@ open class SearchServerTest {
         var remapped: String = "remapped"
         var initial: String = "initial"
         var query: String = "queryAppend"
-        coderemapcache.put(remapped, LinkedList(Arrays.asList(remapped, initial)))
         var remap: Mapping = Mapping()
         remap.setWord("remapWord")
         remap.setCode(remapped)
@@ -833,9 +839,10 @@ open class SearchServerTest {
         var original: LimeDB = getStatic("dbadapter", LimeDB::class.java)
         var stub: StubLimeDBSuccess = StubLimeDBSuccess(appContext, stubResult)
         setStatic("dbadapter", stub)
+        coderemapcache.put(cacheKey(remapped), LinkedList(Arrays.asList(remapped, initial)))
         var result: MutableList<Mapping?> = callGetMappingByCodeFromCacheOrDB(query, false)
         assertNotNull(result)
-        var updated: MutableList<String> = coderemapcache.get(remapped)!!
+        var updated: MutableList<String> = coderemapcache.get(cacheKey(remapped))!!
         assertTrue(updated.contains(query))
         assertTrue((updated.size >= 3))
         setStatic("dbadapter", original)
@@ -1218,7 +1225,7 @@ open class SearchServerTest {
     }
     @Test(timeout = 5000)
     fun test_3_2_3_2_getRealCodeLength_dual_code() {
-        var f: Field = LimeDB::class.java.getDeclaredField("codeDualMapped")
+        var f: Field = LimeDB::class.java.getDeclaredField("isCodeDualMapped")
         f.setAccessible(true)
         var original: Boolean = f.getBoolean(null)
         f.setBoolean(null, true)
@@ -1242,7 +1249,7 @@ open class SearchServerTest {
         l.add(Pair(seed, "p"))
         suggestionLoL.add(l)
         var original: LimeDB = getStatic("dbadapter", LimeDB::class.java)
-        var originalPref: Any = setLearnPhraseForTest(true)
+        val restoreLearnPhrase = setLearnPhraseForTest(true)
         var stub: StubLimeDBRuntime = StubLimeDBRuntime(appContext)
         var latch: CountDownLatch = CountDownLatch(1)
         stub.latch = latch
@@ -1258,7 +1265,7 @@ open class SearchServerTest {
             assertFalse(stub.added.isEmpty())
         } finally {
             setStatic("dbadapter", original)
-            setInstanceField(searchServer, "mLIMEPref", originalPref)
+            restoreLearnPhrase()
         }
     }
     @Test(timeout = 5000)
@@ -1274,13 +1281,9 @@ open class SearchServerTest {
         l.add(Pair(seed, "p"))
         suggestionLoL.add(l)
         var original: LimeDB = getStatic("dbadapter", LimeDB::class.java)
-        var originalPref: Any = getInstanceField(searchServer, "mLIMEPref", Any::class.java)
-        var stub: StubLimeDBRuntime = StubLimeDBRuntime(appContext)
-        var mockPref: LIMEPreferenceManager = mock(LIMEPreferenceManager::class.java)
-        `when`(mockPref.getLearnPhrase()).thenReturn(false)
-        `when`(mockPref.getParameterString(anyString(), anyString())).thenReturn(LIME.IM_PHONETIC_KEYBOARD_PHONETIC)
+        val restoreLearnPhrase = setLearnPhraseForTest(false)
+        val stub = StubLimeDBRuntime(appContext)
         setStatic("dbadapter", stub)
-        setInstanceField(searchServer, "mLIMEPref", mockPref)
         try {
             var selected: Mapping = Mapping()
             selected.setRuntimeBuiltPhraseRecord()
@@ -1291,7 +1294,7 @@ open class SearchServerTest {
             assertTrue("runtime phrase learning must not write when learn_phrase=false", stub.added.isEmpty())
         } finally {
             setStatic("dbadapter", original)
-            setInstanceField(searchServer, "mLIMEPref", originalPref)
+            restoreLearnPhrase()
         }
     }
     @Test(timeout = 5000)
@@ -3135,7 +3138,7 @@ open class SearchServerTest {
         var stub: StubLimeDBRecords = StubLimeDBRecords(appContext)
         stub.imConfigValues.put((LIME.DB_TABLE_PHONETIC + "|selkey"), "ABCDEFGHIJ")
         setStatic("dbadapter", stub)
-        var selKeyMap: HashMap<String, String> = getInstanceField("selKeyMap", HashMap::class.java)
+        val selKeyMap: MutableMap<String, String> = getInstanceField("selKeyMap", MutableMap::class.java)
         selKeyMap.clear()
         setStatic("tablename", LIME.DB_TABLE_PHONETIC)
         setStatic("hasNumberMapping", true)
@@ -3160,7 +3163,7 @@ open class SearchServerTest {
         var stub: StubLimeDBRecords = StubLimeDBRecords(appContext)
         stub.imConfigValues.put((LIME.DB_TABLE_PHONETIC + "|selkey"), "!!!!!!!!!!")
         setStatic("dbadapter", stub)
-        var selKeyMap: HashMap<String, String> = getInstanceField("selKeyMap", HashMap::class.java)
+        val selKeyMap: MutableMap<String, String> = getInstanceField("selKeyMap", MutableMap::class.java)
         selKeyMap.clear()
         setStatic("tablename", LIME.DB_TABLE_PHONETIC)
         setStatic("hasNumberMapping", true)
@@ -3184,7 +3187,7 @@ open class SearchServerTest {
         var stub: StubLimeDBRecords = StubLimeDBRecords(appContext)
         stub.imConfigValues.put((LIME.DB_TABLE_PHONETIC + "|selkey"), "abc123defg")
         setStatic("dbadapter", stub)
-        var selKeyMap: HashMap<String, String> = getInstanceField("selKeyMap", HashMap::class.java)
+        val selKeyMap: MutableMap<String, String> = getInstanceField("selKeyMap", MutableMap::class.java)
         selKeyMap.clear()
         setStatic("tablename", LIME.DB_TABLE_PHONETIC)
         setStatic("hasNumberMapping", false)
@@ -3202,7 +3205,7 @@ open class SearchServerTest {
         var stub: StubLimeDBRecords = StubLimeDBRecords(appContext)
         stub.imConfigValues.put((LIME.DB_TABLE_PHONETIC + "|selkey"), "!@#$%^&*()")
         setStatic("dbadapter", stub)
-        var selKeyMap: HashMap<String, String> = getInstanceField("selKeyMap", HashMap::class.java)
+        val selKeyMap: MutableMap<String, String> = getInstanceField("selKeyMap", MutableMap::class.java)
         selKeyMap.clear()
         setStatic("tablename", LIME.DB_TABLE_PHONETIC)
         setStatic("hasNumberMapping", true)
@@ -3741,8 +3744,7 @@ open class SearchServerTest {
         var original: Any = getStatic("dbadapter", Any::class.java)
         setStatic("dbadapter", null)
         try {
-            searchServer.restoredToDefault()
-            assertTrue("restoredToDefault should handle null dbadapter without crashing", true)
+            assertTrue(runCatching { searchServer.restoredToDefault() }.exceptionOrNull() is IllegalStateException)
         } finally {
             setStatic("dbadapter", original)
         }
@@ -3968,22 +3970,13 @@ open class SearchServerTest {
     }
     @Test(timeout = 15000)
     fun test_3_6_1_1_backupUserRecords_null_db_or_invalid_table() {
+        val original = getStatic<Any>("dbadapter", Any::class.java)
+        setStatic("dbadapter", null)
         try {
-            searchServer.backupUserRecords("custom")
-            assertTrue("backupUserRecords should handle valid table safely", true)
-            var field: java.lang.reflect.Field = SearchServer::class.java.getDeclaredField("dbadapter")
-            field.setAccessible(true)
-            var original: Any? = field.get(null)
-            field.set(null, null)
-            try {
-                searchServer.backupUserRecords("custom")
-                assertTrue("backupUserRecords should handle null dbadapter safely", true)
-            } finally {
-                field.set(null, original)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "test_3_6_1_1 failed", e)
-            assertTrue("Test should handle exception gracefully", true)
+            assertTrue(runCatching { searchServer.backupUserRecords("custom") }.exceptionOrNull() is IllegalStateException)
+            assertTrue(runCatching { searchServer.removeTable("custom", true) }.exceptionOrNull() is IllegalStateException)
+        } finally {
+            setStatic("dbadapter", original)
         }
     }
     @Test(timeout = 15000)
@@ -5078,7 +5071,7 @@ open class SearchServerTest {
     }
     @Test(timeout = 5000)
     fun test_3_7_4_1_addLDPhrase_initializes_arrays() {
-        var originalPref: Any = setLearnPhraseForTest(true)
+        val restoreLearnPhrase = setLearnPhraseForTest(true)
         setStatic("LDPhraseListArray", null)
         setStatic("LDPhraseList", null)
         try {
@@ -5092,14 +5085,14 @@ open class SearchServerTest {
             assertNotNull("LDPhraseListArray should be initialized", array)
             assertNotNull("LDPhraseList should be initialized", list)
         } finally {
-            setInstanceField(searchServer, "mLIMEPref", originalPref)
+            restoreLearnPhrase()
             setStatic("LDPhraseListArray", null)
             setStatic("LDPhraseList", null)
         }
     }
     @Test(timeout = 5000)
     fun test_3_7_4_2_addLDPhrase_adds_mapping_to_list() {
-        var originalPref: Any = setLearnPhraseForTest(true)
+        val restoreLearnPhrase = setLearnPhraseForTest(true)
         setStatic("LDPhraseListArray", ArrayList<MutableList<Mapping?>>())
         setStatic("LDPhraseList", ArrayList<Mapping?>())
         try {
@@ -5112,14 +5105,14 @@ open class SearchServerTest {
             assertEquals("Mapping should be added to list", 1, list.size)
             assertEquals("Added mapping should match", "apple", list.get(0).getWord())
         } finally {
-            setInstanceField(searchServer, "mLIMEPref", originalPref)
+            restoreLearnPhrase()
             setStatic("LDPhraseListArray", null)
             setStatic("LDPhraseList", null)
         }
     }
     @Test(timeout = 5000)
     fun test_3_7_4_3_addLDPhrase_ending_false_continues() {
-        var originalPref: Any = setLearnPhraseForTest(true)
+        val restoreLearnPhrase = setLearnPhraseForTest(true)
         var array: MutableList<MutableList<Mapping?>> = ArrayList()
         var list: MutableList<Mapping?> = ArrayList()
         setStatic("LDPhraseListArray", array)
@@ -5139,14 +5132,14 @@ open class SearchServerTest {
             assertEquals("Both mappings should be in current list", 2, currentList.size)
             assertEquals("Array should still be empty", 0, array.size)
         } finally {
-            setInstanceField(searchServer, "mLIMEPref", originalPref)
+            restoreLearnPhrase()
             setStatic("LDPhraseListArray", null)
             setStatic("LDPhraseList", null)
         }
     }
     @Test(timeout = 5000)
     fun test_3_7_4_4_addLDPhrase_ending_true_saves_and_resets() {
-        var originalPref: Any = setLearnPhraseForTest(true)
+        val restoreLearnPhrase = setLearnPhraseForTest(true)
         var array: MutableList<MutableList<Mapping?>> = ArrayList()
         var list: MutableList<Mapping?> = ArrayList()
         setStatic("LDPhraseListArray", array)
@@ -5168,7 +5161,7 @@ open class SearchServerTest {
             assertEquals("Saved phrase should have 2 mappings", 2, finalArray.get(0).size)
             assertTrue("Current list should be empty after reset", currentList.isEmpty())
         } finally {
-            setInstanceField(searchServer, "mLIMEPref", originalPref)
+            restoreLearnPhrase()
             setStatic("LDPhraseListArray", null)
             setStatic("LDPhraseList", null)
         }
@@ -6119,16 +6112,16 @@ open class SearchServerTest {
             lastRelatedPhrase = (word1 + word2)
             return 25
         }
+        override fun addOrUpdateMappingRecord(table: String, code: String, word: String, score: Int) {
+            addOrUpdateMappingRecord(code, word)
+        }
         override fun addOrUpdateMappingRecord(code: String, word: String) {
             ldPhraseAddCount++
             lastLearnedLDPhrase = word
         }
         override fun getMappingByWord(keyword: String?, table: String): MutableList<Mapping?>? {
             getMappingByWordCallCount++
-            var m: Mapping = reverseLookupMap.get(keyword)!!
-            if ((m == null)) {
-                return ArrayList()
-            }
+            val m = reverseLookupMap[keyword] ?: return ArrayList()
             var result: MutableList<Mapping?> = ArrayList()
             result.add(m)
             return result

@@ -27,7 +27,6 @@ package net.toload.main.hd
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.net.Uri
 import android.os.RemoteException
 import android.util.Log
@@ -44,12 +43,11 @@ import java.io.IOException
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
 import java.io.ObjectStreamClass
-import java.io.OutputStream
 import java.util.ArrayList
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
-import net.lingala.zip4j.model.FileHeader
+import net.toload.main.hd.limedb.LimeDatabaseFile
 import net.toload.main.hd.data.ImConfig
 import net.toload.main.hd.global.LIME
 import net.toload.main.hd.global.LIMEPreferenceManager
@@ -72,7 +70,6 @@ class DBServer internal constructor(context: Context) {
 
     @JvmField
     protected var mLIMEPref: LIMEPreferenceManager? = null
-    private var loadingTablename = ""
 
     init {
         if (ctx == null) {
@@ -89,17 +86,11 @@ class DBServer internal constructor(context: Context) {
         importTxtTable(File(filename!!), tablename, progressListener)
     }
 
-    fun importTxtTable(sourcefile: File?, tablename: String?, progressListener: LIMEProgressListener?) {
-        if (DEBUG) {
-            Log.i(TAG, "importTxtTable() on $loadingTablename")
-        }
-
-        loadingTablename = tablename.orEmpty()
-        val db = datasource ?: return
-        db.setFinish(false)
-        db.setFilename(sourcefile)
-        db.importTxtTable(tablename.orEmpty(), progressListener)
-        db.resetCache()
+    @JvmOverloads
+    fun importTxtTable(
+        sourcefile: File?, tablename: String?, progressListener: LIMEProgressListener?, keepLearned: Boolean = false
+    ) {
+        checkNotNull(datasource).importTxtTable(tablename.orEmpty(), progressListener, keepLearned, sourcefile)
     }
 
     fun exportTxtTable(
@@ -139,48 +130,39 @@ class DBServer internal constructor(context: Context) {
     }
 
     fun importDbRelated(sourcedb: File?) {
-        datasource?.importDbRelated(sourcedb)
+        checkNotNull(datasource).importDbRelated(sourcedb)
+        SearchServer.resetCache(true)
     }
 
     fun importZippedDbRelated(compressedSourceDB: File?) {
-        val unzipFilePaths = try {
-            val unzipTargetDir = File(appContext.cacheDir, "limehd")
-            LIMEUtilities.unzip(compressedSourceDB!!.absolutePath, unzipTargetDir.absolutePath, true)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error unzipping compressed related database", e)
-            return
-        }
-
-        if (unzipFilePaths.size == 1) {
-            importDbRelated(File(unzipFilePaths[0]))
-            SearchServer.resetCache(true)
-        } else {
-            Log.e(TAG, "importZippedDbRelated(): Expected 1 file in zip, found " + unzipFilePaths.size)
-        }
+        withDatabaseEntry(compressedSourceDB) { importDbRelated(it) }
     }
 
     fun importDb(sourceDbFile: File?, tableName: String?) {
-        val tableNames = ArrayList<String?>()
-        tableNames.add(tableName)
-        datasource?.importDb(sourceDbFile, tableNames, false, true)
+        checkNotNull(datasource).importDb(sourceDbFile, arrayListOf(tableName), false, true)
+        SearchServer.resetCache(true)
     }
 
-    fun importZippedDb(sourceDbFile: File?, tableName: String?) {
-        val unzipFilePaths = try {
-            val unzipTargetDir = File(appContext.cacheDir, "limehd")
-            LIMEUtilities.unzip(sourceDbFile!!.absolutePath, unzipTargetDir.absolutePath, true)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error unzipping compressed database", e)
-            return
-        }
-
-        if (unzipFilePaths.size == 1) {
-            val tableNames = ArrayList<String?>()
-            tableNames.add(tableName)
-            datasource?.importDb(File(unzipFilePaths[0]), tableNames, false, true)
+    @JvmOverloads
+    fun importZippedDb(sourceDbFile: File?, tableName: String?, keepLearned: Boolean = false) {
+        withDatabaseEntry(sourceDbFile) {
+            checkNotNull(datasource).importDb(it, arrayListOf(tableName), false, true, keepLearned)
             SearchServer.resetCache(true)
-        } else {
-            Log.e(TAG, "importZippedDb(): Expected 1 file in zip, found " + unzipFilePaths.size)
+        }
+    }
+
+    // 字庫封裝可能含完整路徑，解壓時只寫入本次建立的檔案。
+    private fun withDatabaseEntry(source: File?, read: (File) -> Unit) {
+        val copy = File.createTempFile("lime-import-", ".db", appContext.cacheDir)
+        try {
+            net.lingala.zip4j.ZipFile(requireNotNull(source)).use { archive ->
+                val entry = archive.fileHeaders.filterNot { it.isDirectory }.singleOrNull()
+                    ?: throw IOException("壓縮檔必須只有一個字庫")
+                archive.getInputStream(entry).use { copyZipEntryToFile(it, copy) }
+            }
+            read(copy)
+        } finally {
+            copy.delete()
         }
     }
 
@@ -196,247 +178,119 @@ class DBServer internal constructor(context: Context) {
         }
 
         val dataDir = getDataDirPath()
-        val fileSharedPrefsBackup = File(dataDir, LIME.SHARED_PREFS_BACKUP_NAME)
-        if (fileSharedPrefsBackup.exists() && !fileSharedPrefsBackup.delete()) {
-            Log.w(TAG, "Failed to delete existing shared preferences backup file")
-        }
-        backupDefaultSharedPreference(fileSharedPrefsBackup)
-
-        val filePreferenceManifest = File(dataDir, PreferenceBackupAdapter.MANIFEST_PATH)
-        backupPreferenceCompatibilityManifest(filePreferenceManifest)
-
-        var limeDBPath = ctx!!.getDatabasePath(LIME.DATABASE_NAME).absolutePath
-        val limeDBJournalFile = ctx!!.getDatabasePath(LIME.DATABASE_JOURNAL)
-        var limeDBJournalPath = limeDBJournalFile.absolutePath
-        if (limeDBPath.startsWith(dataDir)) {
-            limeDBPath = limeDBPath.substring(dataDir.length)
-        }
-        if (limeDBJournalPath.startsWith(dataDir)) {
-            limeDBJournalPath = limeDBJournalPath.substring(dataDir.length)
-        }
-
-        val backupFileList = ArrayList<String>()
-        backupFileList.add(limeDBPath)
-        if (limeDBJournalFile.exists()) {
-            backupFileList.add(limeDBJournalPath)
-        }
-        backupFileList.add(LIME.SHARED_PREFS_BACKUP_NAME)
-        backupFileList.add(PreferenceBackupAdapter.MANIFEST_PATH)
-
-        datasource?.holdDBConnection()
-        closeDatabase()
-
+        val db = checkNotNull(datasource)
+        val prefs = File(dataDir, LIME.SHARED_PREFS_BACKUP_NAME)
+        val manifest = File(dataDir, PreferenceBackupAdapter.MANIFEST_PATH)
         val tempZip = File(appContext.cacheDir, LIME.DATABASE_BACKUP_NAME)
-        if (tempZip.exists() && !tempZip.delete()) {
-            Log.w(TAG, "Failed to delete existing temp zip file")
-        }
-
-        var outputStream: OutputStream? = null
-        var inputStream: FileInputStream? = null
-        var backupSucceeded = false
-
+        db.holdDBConnection()
         try {
-            LIMEUtilities.zip(tempZip.absolutePath, backupFileList, dataDir, true)
-            if (!tempZip.exists() || tempZip.length() == 0L) {
-                throw IOException("Backup archive was not created or is empty")
+            db.close()
+            val live = appContext.getDatabasePath(LIME.DATABASE_NAME)
+            if (!live.isFile || File(live.path + "-wal").length() > 0) throw IOException("字庫尚未完成寫入")
+            backupDefaultSharedPreference(prefs)
+            backupPreferenceCompatibilityManifest(manifest)
+            val files = arrayListOf(live.relativeTo(File(dataDir)).path, LIME.SHARED_PREFS_BACKUP_NAME,
+                PreferenceBackupAdapter.MANIFEST_PATH)
+            val journal = appContext.getDatabasePath(LIME.DATABASE_JOURNAL)
+            if (journal.length() > 0) files.add(journal.relativeTo(File(dataDir)).path)
+            LIMEUtilities.zip(tempZip.absolutePath, files, dataDir, true)
+            net.lingala.zip4j.ZipFile(tempZip).use { backup ->
+                if (backup.fileHeaders.map { it.fileName }.toSet() != files.toSet()) {
+                    throw IOException("備份檔案不完整")
+                }
             }
-
-            inputStream = FileInputStream(tempZip)
-            outputStream = appContext.contentResolver.openOutputStream(uri!!)
-            if (outputStream == null) {
-                throw FileNotFoundException("Could not open backup output stream for URI: $uri")
-            }
-
-            val buffer = ByteArray(LIME.BUFFER_SIZE_4KB)
-            var bytesRead: Int
-            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                outputStream.write(buffer, 0, bytesRead)
-            }
-            outputStream.flush()
-            backupSucceeded = true
+            val target = appContext.contentResolver.openOutputStream(requireNotNull(uri), "wt")
+                ?: throw IOException("無法開啟備份檔")
+            target.use { output -> tempZip.inputStream().use { it.copyTo(output) } }
         } catch (e: Exception) {
-            Log.e(TAG, "Error backing up database", e)
-            showNotificationMessage(appContext.getText(R.string.l3_initial_backup_error).toString())
-            throw RemoteException("Error backing up database: " + e.message)
+            Log.e(TAG, "備份失敗", e)
+            showNotificationMessage(appContext.getString(R.string.l3_initial_backup_error))
+            throw RemoteException(appContext.getString(R.string.l3_initial_backup_error))
         } finally {
+            prefs.delete()
+            manifest.delete()
+            tempZip.delete()
             try {
-                outputStream?.close()
-                inputStream?.close()
-            } catch (e: IOException) {
-                Log.e(TAG, "Error closing streams during backup", e)
-            }
-
-            datasource?.let {
-                it.unHoldDBConnection()
-                it.openDBConnection(true)
-            }
-            if (fileSharedPrefsBackup.exists() && !fileSharedPrefsBackup.delete()) {
-                Log.w(TAG, "Failed to delete shared preferences backup file in finally")
-            }
-            if (filePreferenceManifest.exists() && !filePreferenceManifest.delete()) {
-                Log.w(TAG, "Failed to delete preference manifest in finally")
-            }
-            if (tempZip.exists() && !tempZip.delete()) {
-                Log.w(TAG, "Failed to delete temp zip file in finally")
-            }
-
-            if (backupSucceeded) {
-                showNotificationMessage(appContext.getText(R.string.l3_initial_backup_end).toString())
+                db.openDBConnection(true)
+            } finally {
+                db.unHoldDBConnection()
             }
         }
+        showNotificationMessage(appContext.getString(R.string.l3_initial_backup_end))
     }
 
     @Throws(IOException::class)
     fun restoreDatabase(uri: Uri?) {
-        if (DEBUG) {
-            Log.i(TAG, "restoreDatabase(Uri) Starting....")
-        }
-
-        val tempZip = File(appContext.cacheDir, LIME.DATABASE_BACKUP_NAME)
-        if (tempZip.exists() && tempZip.delete()) {
-            Log.w(TAG, "Failed to delete shared preferences backup file after restore")
-        }
-
-        var inputStream: InputStream? = null
-        var outputStream: FileOutputStream? = null
+        val tempZip = File.createTempFile("lime-restore-", ".zip", appContext.cacheDir)
         try {
-            inputStream = appContext.contentResolver.openInputStream(uri!!)
-            if (inputStream == null) {
-                throw FileNotFoundException("Could not open input stream for URI: $uri")
-            }
-            outputStream = FileOutputStream(tempZip)
-
-            val buffer = ByteArray(LIME.BUFFER_SIZE_4KB)
-            var bytesRead: Int
-            while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                outputStream.write(buffer, 0, bytesRead)
-            }
-            outputStream.flush()
-            outputStream.close()
-            outputStream = null
-
-            if (tempZip.length() == 0L) {
-                throw IOException("Restore failed: copied backup archive is empty (0 bytes)")
-            }
-
-            Log.i(TAG, "restoreDatabase(Uri) temp file created: " + tempZip.absolutePath)
-            restoreDatabase(tempZip.absolutePath)
-        } catch (e: IOException) {
-            Log.e(TAG, "Error restoring database", e)
-            showNotificationMessage(appContext.getText(R.string.l3_initial_restore_error).toString())
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Error restoring database", e)
-            showNotificationMessage(appContext.getText(R.string.l3_initial_restore_error).toString())
-            throw IOException("Restore failed: " + (e.message ?: e.javaClass.simpleName), e)
+            val stream = appContext.contentResolver.openInputStream(requireNotNull(uri))
+                ?: throw IOException("無法開啟備份檔")
+            stream.use { input -> tempZip.outputStream().use { input.copyTo(it) } }
+            restoreDatabase(tempZip.path)
         } finally {
-            try {
-                inputStream?.close()
-                outputStream?.close()
-            } catch (e: IOException) {
-                Log.e(TAG, "Error closing streams during restore", e)
-            }
-            if (tempZip.exists() && tempZip.delete()) {
-                Log.w(TAG, "Failed to delete shared preferences backup file after restore")
-            }
+            tempZip.delete()
         }
     }
 
     @Throws(IOException::class)
     fun restoreDatabase(srcFilePath: String?) {
-        val check = File(srcFilePath!!)
-        val dataDir = getDataDirPath()
-
-        if (!check.exists()) {
-            showNotificationMessage(appContext.getText(R.string.error_restore_not_found).toString())
-            throw FileNotFoundException("Restore source file not found: $srcFilePath")
-        }
-
-        if (!zipContainsLimeDbEntry(check)) {
-            showNotificationMessage(appContext.getText(R.string.l3_initial_restore_error).toString())
-            throw IOException("Restore failed: backup archive does not contain a lime.db entry")
-        }
-
-        datasource?.holdDBConnection()
-        closeDatabase()
-
-        val sharedPref = File(dataDir, LIME.SHARED_PREFS_BACKUP_NAME)
-        val preferenceManifest = File(dataDir, PreferenceBackupAdapter.MANIFEST_PATH)
-
-        var restoreSucceeded = false
-        var restoreError: IOException? = null
+        val archive = File(requireNotNull(srcFilePath))
+        if (!archive.isFile) throw FileNotFoundException(appContext.getString(R.string.error_restore_not_found))
+        val db = checkNotNull(datasource)
+        val live = appContext.getDatabasePath(LIME.DATABASE_NAME)
+        val copy = File(live.path + ".restore_tmp")
+        val prefs = File(appContext.cacheDir, LIME.SHARED_PREFS_BACKUP_NAME)
+        val manifest = File(appContext.cacheDir, PreferenceBackupAdapter.MANIFEST_PATH)
+        val temporary = listOf(copy, File(copy.path + "-journal"), File(copy.path + "-wal"),
+            File(copy.path + "-shm"), prefs, manifest)
+        db.holdDBConnection()
         try {
-            restoreFullBackupEntries(check, sharedPref, preferenceManifest)
-            restoreSucceeded = true
+            for (file in temporary) {
+                if (file.exists() && !file.delete()) throw IOException("無法清除舊暫存檔")
+            }
+            restoreFullBackupEntries(archive, copy, prefs, manifest)
+            LimeDatabaseFile.prepareRestore(copy, db)
+            db.close()
+            try {
+                LimeDatabaseFile.replace(copy, live)
+            } finally {
+                if (!db.openDBConnection(true)) throw IOException("無法開啟資料庫")
+                SearchServer.resetCache(true)
+            }
+            if (!restorePreferenceCompatibilityManifest(manifest) && prefs.exists()) {
+                restoreDefaultSharedPreference(prefs)
+            }
+            db.ensureCurrentDatabase()
+            db.checkAndUpdateRelatedTable()
         } catch (e: Exception) {
-            Log.e(TAG, "Error extracting restore file", e)
-            showNotificationMessage(appContext.getText(R.string.l3_initial_restore_error).toString())
-            restoreError = IOException("Restore failed: unable to extract backup archive", e)
+            throw IOException(appContext.getString(R.string.l3_initial_restore_error), e)
+        } finally {
+            temporary.forEach { it.delete() }
+            db.unHoldDBConnection()
         }
-
-        val db = datasource
-        db?.unHoldDBConnection()
-        db?.openDBConnection(true)
-        db?.ensureCurrentDatabase()
-
-        if (!restoreSucceeded) {
-            throw restoreError!!
-        }
-
-        showNotificationMessage(appContext.getText(R.string.l3_initial_restore_end).toString())
-
-        if (!restorePreferenceCompatibilityManifest(preferenceManifest)) {
-            restoreDefaultSharedPreference(sharedPref)
-        }
-        if (sharedPref.exists() && !sharedPref.delete()) {
-            Log.w(TAG, "Failed to delete shared preferences backup file after restore")
-        }
-        if (preferenceManifest.exists() && !preferenceManifest.delete()) {
-            Log.w(TAG, "Failed to delete preference manifest after restore")
-        }
-        SearchServer.resetCache(true)
-        db?.checkAndUpdateRelatedTable()
-        db?.ensureCurrentDatabase()
+        showNotificationMessage(appContext.getString(R.string.l3_initial_restore_end))
     }
 
-    @Throws(IOException::class)
-    private fun restoreFullBackupEntries(zipFile: File, sharedPref: File, preferenceManifest: File) {
-        val databaseFile = ctx!!.getDatabasePath(LIME.DATABASE_NAME)
-        val journalFile = ctx!!.getDatabasePath(LIME.DATABASE_JOURNAL)
-        var restoredDatabase = false
-
-        net.lingala.zip4j.ZipFile(zipFile).use { zip4jFile ->
-            for (fileHeader: FileHeader in zip4jFile.fileHeaders) {
-                if (fileHeader.isDirectory) {
-                    continue
+    private fun restoreFullBackupEntries(archive: File, copy: File, prefs: File, manifest: File) {
+        net.lingala.zip4j.ZipFile(archive).use { zip ->
+            val entries = zip.fileHeaders.filterNot { it.isDirectory }
+            val database = entries.singleOrNull {
+                lastPathComponent(normalizeBackupEntryName(it.fileName)) == LIME.DATABASE_NAME
+            } ?: throw IOException("備份必須只有一份 lime.db")
+            val dbName = normalizeBackupEntryName(database.fileName)
+            for (entry in entries) {
+                val name = normalizeBackupEntryName(entry.fileName)
+                val target = when {
+                    entry == database -> copy
+                    name == "$dbName-journal" -> File(copy.path + "-journal")
+                    name == "$dbName-wal" -> throw IOException("備份仍有未合併的異動")
+                    lastPathComponent(name) == LIME.SHARED_PREFS_BACKUP_NAME -> prefs
+                    "/$name".endsWith("/" + PreferenceBackupAdapter.MANIFEST_PATH) -> manifest
+                    else -> continue
                 }
-
-                val normalizedName = normalizeBackupEntryName(fileHeader.fileName)
-                val lastPathComponent = lastPathComponent(normalizedName)
-                var target: File? = null
-
-                if (LIME.DATABASE_NAME == lastPathComponent) {
-                    target = databaseFile
-                    restoredDatabase = true
-                } else if (LIME.DATABASE_JOURNAL == lastPathComponent) {
-                    target = journalFile
-                } else if (LIME.SHARED_PREFS_BACKUP_NAME == lastPathComponent) {
-                    target = sharedPref
-                } else if (PreferenceBackupAdapter.MANIFEST_PATH == normalizedName) {
-                    target = preferenceManifest
-                }
-
-                if (target == null) {
-                    continue
-                }
-                zip4jFile.getInputStream(fileHeader).use { input ->
-                    copyZipEntryToFile(input, target)
-                }
+                if (target.exists()) throw IOException("備份中有重複項目")
+                zip.getInputStream(entry).use { copyZipEntryToFile(it, target) }
             }
-        }
-
-        if (!restoredDatabase) {
-            throw IOException("Restore failed: backup archive does not contain a restorable lime.db entry")
         }
     }
 
@@ -471,38 +325,10 @@ class DBServer internal constructor(context: Context) {
     }
 
     @Throws(IOException::class)
-    private fun zipContainsLimeDbEntry(zipFile: File): Boolean {
-        net.lingala.zip4j.ZipFile(zipFile).use { zip4jFile ->
-            for (fileHeader: FileHeader in zip4jFile.fileHeaders) {
-                val name = fileHeader.fileName
-                if (name != null && !fileHeader.isDirectory && normalizeBackupEntryName(name).endsWith("lime.db")) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private fun backupPreferenceCompatibilityManifest(manifestFile: File?) {
-        if (manifestFile == null) return
-        val parent = manifestFile.parentFile
-        if (parent != null && !parent.exists() && !parent.mkdirs()) {
-            Log.w(TAG, "Failed to create preference manifest directory")
-            return
-        }
-        if (manifestFile.exists() && !manifestFile.delete()) {
-            Log.w(TAG, "Failed to delete existing preference manifest")
-        }
-
-        try {
-            FileOutputStream(manifestFile).use { output ->
-                output.write(PreferenceBackupAdapter.exportManifestBytes(appContext))
-            }
-        } catch (e: IOException) {
-            Log.e(TAG, "Error writing preference manifest", e)
-        } catch (e: JSONException) {
-            Log.e(TAG, "Error writing preference manifest", e)
-        }
+    private fun backupPreferenceCompatibilityManifest(manifestFile: File) {
+        val parent = checkNotNull(manifestFile.parentFile)
+        if (!parent.isDirectory && !parent.mkdirs()) throw IOException("無法建立偏好設定備份目錄")
+        manifestFile.writeBytes(checkNotNull(PreferenceBackupAdapter.exportManifestBytes(appContext)))
     }
 
     private fun restorePreferenceCompatibilityManifest(manifestFile: File?): Boolean {
@@ -522,25 +348,9 @@ class DBServer internal constructor(context: Context) {
 
     fun backupDefaultSharedPreference(sharePrefs: File?) {
         if (sharePrefs == null) return
-        if (sharePrefs.exists() && !sharePrefs.delete()) {
-            Log.w(TAG, "Failed to delete existing shared preferences backup file")
-        }
-
-        var output: ObjectOutputStream? = null
-        try {
-            output = ObjectOutputStream(FileOutputStream(sharePrefs))
-            val pref: SharedPreferences =
-                appContext.getSharedPreferences(appContext.packageName + "_preferences", Context.MODE_PRIVATE)
+        ObjectOutputStream(FileOutputStream(sharePrefs)).use { output ->
+            val pref = appContext.getSharedPreferences(appContext.packageName + "_preferences", Context.MODE_PRIVATE)
             output.writeObject(pref.all)
-        } catch (e: IOException) {
-            Log.e(TAG, "Error backing up shared preferences", e)
-        } finally {
-            try {
-                output?.flush()
-                output?.close()
-            } catch (ex: IOException) {
-                Log.e(TAG, "Error closing shared preferences backup stream", ex)
-            }
         }
     }
 
@@ -578,11 +388,6 @@ class DBServer internal constructor(context: Context) {
         } catch (ex: IOException) {
             Log.e(TAG, "Error reading shared preferences backup file", ex)
         }
-    }
-
-    private fun closeDatabase() {
-        Log.i(TAG, "closeDatabase()")
-        datasource?.close()
     }
 
     fun unzip(sourceFile: File?, targetFolder: String?, targetFile: String?, removeOriginal: Boolean) {

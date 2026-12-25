@@ -54,7 +54,6 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.switchmaterial.SwitchMaterial
 import java.io.File
-import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.ArrayList
@@ -103,9 +102,13 @@ class ImInstallFragment : Fragment() {
                         Thread(Runnable {
                             val file = saveUriToFile(uri, act)
                             if (file != null && ctrl != null) {
-                                if (rel) ctrl.importZippedDbRelated(file)
-                                else ctrl.importZippedDb(file, tbl, restore)
-                                if (act != null) act.runOnUiThread(Runnable { onInstallComplete(tbl) })
+                                val success = try {
+                                    if (rel) ctrl.importZippedDbRelated(file)
+                                    else ctrl.importZippedDb(file, tbl, restore)
+                                } finally {
+                                    file.delete()
+                                }
+                                if (success) act?.runOnUiThread { if (isAdded) onInstallComplete(tbl) }
                             }
                         }).start()
                     }
@@ -127,7 +130,7 @@ class ImInstallFragment : Fragment() {
                             if (file != null && ctrl != null) {
                                 ctrl.importTxtTable(
                                     file, tbl, restore,
-                                    Runnable { onInstallComplete(tbl) })
+                                    Runnable { if (isAdded) onInstallComplete(tbl) }, deleteCopy = true)
                             }
                         }).start()
                     }
@@ -263,14 +266,14 @@ class ImInstallFragment : Fragment() {
         try {
             act.getContentResolver().openInputStream(uri).use { inputStream ->
                 if (inputStream == null) return null
-                val fileName = getFileName(uri, act)
-                val file: File = File(act.getCacheDir(), fileName)
-                FileOutputStream(file).use { outputStream ->
-                    val buffer = ByteArray(LIME.BUFFER_SIZE_1KB)
-                    var length: Int
-                    while ((inputStream.read(buffer).also { length = it }) > 0) {
-                        outputStream.write(buffer, 0, length)
-                    }
+                val extension = getFileName(uri, act).substringAfterLast('.', "")
+                val suffix = if (extension.equals("cin", true)) ".cin" else ".lime"
+                val file = File.createTempFile("ime-", suffix, act.cacheDir)
+                try {
+                    file.outputStream().use { inputStream.copyTo(it) }
+                } catch (e: Exception) {
+                    file.delete()
+                    throw e
                 }
                 return file
             }
@@ -875,8 +878,11 @@ class ImInstallFragment : Fragment() {
                 DialogInterface.OnClickListener { dialog: DialogInterface?, which: Int ->
                     val controller = setupImController
                     if (controller != null) {
-                        controller.importDbDefaultRelated()
-                        if (onSuccess != null) onSuccess.run()
+                        Thread {
+                            if (controller.importDbDefaultRelated() && onSuccess != null) {
+                                activity?.runOnUiThread { if (isAdded) onSuccess.run() }
+                            }
+                        }.start()
                     }
                 })
             .setNegativeButton(

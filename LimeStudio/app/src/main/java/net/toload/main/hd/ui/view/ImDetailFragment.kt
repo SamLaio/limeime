@@ -639,14 +639,9 @@ class ImDetailFragment : Fragment() {
                 R.string.dialog_confirm,
                 DialogInterface.OnClickListener { dialog: DialogInterface?, which: Int ->
                     if (tableCode != null) {
-                        var backupLearning = false
-                        val root = getView()
-                        if (root != null) {
-                            val sw: SwitchMaterial? =
-                                root.findViewById<SwitchMaterial?>(R.id.switch_backup_on_delete)
-                            backupLearning = sw != null && sw.isChecked()
-                        }
-                val ss: SearchServer = manageImController.getSearchServer()
+                        val backupLearning = requireView()
+                            .findViewById<SwitchMaterial>(R.id.switch_backup_on_delete).isChecked
+                        val ss = manageImController.getSearchServer()
                         val ctx = requireContext().getApplicationContext()
                         val ctrl: ManageImController = manageImController
                         val tbl = tableCode ?: return@OnClickListener
@@ -655,8 +650,15 @@ class ImDetailFragment : Fragment() {
                         val parentActivity = parent?.activity
                         // Run DB ops on background, THEN pop on main thread so IM List sees fresh data
                         Thread(Runnable {
-                            ss.clearTable(tbl)
-                            ss.resetImConfig(tbl)
+                            try {
+                                ss.removeTable(tbl, backupLearning)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "無法移除輸入法", e)
+                                parentActivity?.runOnUiThread {
+                                    Toast.makeText(ctx, R.string.error_backup_user_records, Toast.LENGTH_LONG).show()
+                                }
+                                return@Runnable
+                            }
                             val imList: MutableList<ImConfig?> =
                                 ctrl.imConfigFullNameList.toMutableList()
                             Log.i(

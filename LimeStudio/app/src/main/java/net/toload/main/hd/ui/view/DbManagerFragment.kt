@@ -11,7 +11,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import android.view.LayoutInflater
@@ -200,21 +199,16 @@ class DbManagerFragment : Fragment() {
     }
 
     private fun performBackup(uri: Uri?) {
-        try {
-            if (setupImController != null) setupImController!!.performBackup(uri)
-            runOnUi(Runnable { setStatus(getString(R.string.db_status_backup_ok)) })
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to backup database", e)
-            showToastMessage(getString(R.string.l3_initial_backup_error), Toast.LENGTH_LONG)
-            runOnUi(Runnable {
-                setStatus(
-                    getString(
-                        R.string.db_status_backup_fail,
-                        if (e.message != null) e.message else "unknown"
-                    )
-                )
-            })
-        }
+        val controller = setupImController ?: return
+        Thread {
+            try {
+                controller.performBackup(uri)
+                runOnUi { setStatus(getString(R.string.db_status_backup_ok)) }
+            } catch (e: Exception) {
+                Log.e(TAG, "備份失敗", e)
+                runOnUi { setStatus(getString(R.string.db_status_backup_fail, e.message)) }
+            }
+        }.start()
     }
 
     // -----------------------------------------------------------------------
@@ -259,39 +253,18 @@ class DbManagerFragment : Fragment() {
     }
 
     private fun performRestore(uri: Uri?) {
-        if (setupImController == null) {
-            showToastMessage(getString(R.string.l3_initial_restore_error), Toast.LENGTH_LONG)
-            runOnUi(Runnable {
-                setStatus(
-                    getString(
-                        R.string.db_status_restore_fail,
-                        "controller unavailable"
-                    )
-                )
-            })
-            return
-        }
-        try {
-            setupImController!!.performRestore(uri)
-            // Only reached when no exception propagated from the controller/DBServer chain.
-            runOnUi(Runnable { setStatus(getString(R.string.db_status_restore_ok)) })
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to restore database", e)
-            showToastMessage(getString(R.string.l3_initial_restore_error), Toast.LENGTH_LONG)
-            runOnUi(Runnable {
-                setStatus(
-                    getString(
-                        R.string.db_status_restore_fail,
-                        if (e.message != null) e.message else "unknown"
-                    )
-                )
-            })
-        }
+        val controller = setupImController ?: return
+        Thread {
+            try {
+                controller.performRestore(uri)
+                runOnUi { setStatus(getString(R.string.db_status_restore_ok)) }
+            } catch (e: Exception) {
+                Log.e(TAG, "還原失敗", e)
+                runOnUi { setStatus(getString(R.string.db_status_restore_fail, e.message)) }
+            }
+        }.start()
     }
 
-    // -----------------------------------------------------------------------
-    // Restore default
-    // -----------------------------------------------------------------------
     private fun confirmRestoreDefault() {
         AlertDialog.Builder(requireActivity())
             .setMessage(R.string.l3_restore_default_confirm)
@@ -299,10 +272,12 @@ class DbManagerFragment : Fragment() {
             .setPositiveButton(
                 R.string.dialog_confirm,
                 DialogInterface.OnClickListener { d: DialogInterface?, w: Int ->
-                    if (setupImController != null) {
-                        setupImController!!.restoredToDefault()
-                        setStatus(getString(R.string.db_status_default_ok))
-                    }
+                    val controller = setupImController ?: return@OnClickListener
+                    Thread {
+                        if (controller.restoredToDefault()) {
+                            runOnUi { setStatus(getString(R.string.db_status_default_ok)) }
+                        }
+                    }.start()
                 })
             .setNegativeButton(
                 R.string.dialog_cancel,
@@ -367,12 +342,9 @@ class DbManagerFragment : Fragment() {
         })
     }
 
-    private fun runOnUi(r: Runnable?) {
-        if (activity == null || r == null) return
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            r.run()
-        } else {
-            requireActivity().runOnUiThread(r)
+    private fun runOnUi(r: Runnable) {
+        activity?.runOnUiThread {
+            if (isAdded && view != null) r.run()
         }
     }
 
