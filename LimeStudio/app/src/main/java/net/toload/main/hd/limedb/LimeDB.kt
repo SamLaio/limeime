@@ -379,7 +379,7 @@ open class LimeDB(private val mContext: Context) :
             LIME.DB_TABLE_CJ, LIME.DB_TABLE_CJ4, LIME.DB_TABLE_CJ5, LIME.DB_TABLE_CUSTOM,
             LIME.DB_TABLE_DAYI, LIME.DB_TABLE_ECJ, LIME.DB_TABLE_EZ,
             LIME.DB_TABLE_HS, LIME.DB_TABLE_PHONETIC, LIME.DB_TABLE_PINYIN,
-            LIME.DB_TABLE_SCJ, LIME.DB_TABLE_WB,
+            LIME.DB_TABLE_SCJ, LIME.DB_TABLE_TRICODE, LIME.DB_TABLE_WB,
             LIME.DB_TABLE_IMTABLE2, LIME.DB_TABLE_IMTABLE3, LIME.DB_TABLE_IMTABLE4,
             LIME.DB_TABLE_IMTABLE5, LIME.DB_TABLE_IMTABLE6, LIME.DB_TABLE_IMTABLE7,
             LIME.DB_TABLE_IMTABLE8, LIME.DB_TABLE_IMTABLE9, LIME.DB_TABLE_IMTABLE10,
@@ -414,18 +414,7 @@ open class LimeDB(private val mContext: Context) :
     }
 
 
-    /**
-     * Handles database schema upgrades when the database version changes.
-     * 
-     * 
-     * Currently, all upgrade code has been removed. This method logs the
-     * version change but does not perform any migration. Future upgrades
-     * should be implemented here if needed.
-     * 
-     * @param db The database to upgrade
-     * @param oldVersion The old database version
-     * @param newVersion The new database version
-     */
+    /** 資料表與鍵盤設定隨結構升級，字庫內容依各自的版本更新。 */
     override fun onUpgrade(db: SQLiteDatabase?, oldVersion: Int, newVersion: Int) {
         val dbin = db ?: return
         Log.i(TAG, "OnUpgrade() db old version = " + oldVersion + ", new version = " + newVersion)
@@ -476,8 +465,13 @@ open class LimeDB(private val mContext: Context) :
         // restore-crash family (a restored DB can claim a current version but carry stale
         // schema, skipping onUpgrade). Do NOT reintroduce a version-gated emoji line here;
         // the same rule applies to the English dictionary payload.
-        if (oldVersion < 104) {
-            ensureCj4Schema(dbin)
+        if (oldVersion < 105) {
+            ensureMappingSchema(dbin)
+            for (table in listOf(LIME.DB_TABLE_PHONETIC, LIME.DB_TABLE_ARRAY, LIME.DB_TABLE_DAYI,
+                LIME.DB_TABLE_CJ, LIME.DB_TABLE_CJ4, LIME.DB_TABLE_CJ5, LIME.DB_TABLE_ECJ,
+                LIME.DB_TABLE_SCJ, LIME.DB_TABLE_EZ)) {
+                ensureKeyMetadata(dbin, table)
+            }
         }
     }
 
@@ -518,7 +512,7 @@ open class LimeDB(private val mContext: Context) :
         db!!.query(
             "sqlite_master",
             null,
-            "type='index' and name = 'related_idx_pword'",
+            "type='index' AND tbl_name='related' AND name GLOB 'related_idx_pword*'",
             null,
             null,
             null,
@@ -535,7 +529,7 @@ open class LimeDB(private val mContext: Context) :
         db!!.query(
             "sqlite_master",
             null,
-            "type='index' and name = 'related_idx_cword'",
+            "type='index' AND tbl_name='related' AND name GLOB 'related_idx_cword*'",
             null,
             null,
             null,
@@ -643,6 +637,7 @@ open class LimeDB(private val mContext: Context) :
                 if (heldByAnotherThread()) return false
                 Log.w(TAG, "openDBConnection(): existing database handle is stale, reopening", e)
                 try {
+                    RelatedUpdate.stop()
                     db!!.close()
                 } catch (closeError: Exception) {
                     Log.e(TAG, "Error closing stale database handle", closeError)
@@ -654,6 +649,7 @@ open class LimeDB(private val mContext: Context) :
         if (force_reload) {
             try {
                 if (db != null && db!!.isOpen()) {
+                    RelatedUpdate.stop()
                     db!!.close()
                 }
             } catch (e: Exception) {
@@ -670,12 +666,13 @@ open class LimeDB(private val mContext: Context) :
             return
         }
 
-        Companion.ensureCj4Schema(db!!)
+        ensureMappingSchema(db!!)
         if (db!!.getVersion() < DATABASE_VERSION) {
             db!!.setVersion(DATABASE_VERSION)
         }
         refreshEmojiDataIfNeeded()
         refreshDictionaryDataIfNeeded()
+        RelatedUpdate.startIfNeeded(db!!, mContext.applicationContext)
     }
 
     /** 傳回 true 表示目前無法使用資料庫。 */
@@ -3218,6 +3215,14 @@ open class LimeDB(private val mContext: Context) :
         database.execSQL("INSERT INTO im(code, title, desc) SELECT ?, ?, ? " +
             "WHERE NOT EXISTS (SELECT 1 FROM im WHERE code=? AND title=?)",
             arrayOf(table, LIME.IM_FULL_NAME, defaultImFullName(table, table), table, LIME.IM_FULL_NAME))
+        ensureKeyMetadata(database, table)
+        if (table == LIME.DB_TABLE_TRICODE) {
+            database.delete("im", "code=? AND title='keyboard' AND ifnull(keyboard,'')=''", arrayOf(table))
+            database.execSQL("INSERT INTO im(code,title,desc,keyboard) " +
+                "SELECT ?, 'keyboard', desc, code FROM keyboard WHERE code=? AND NOT EXISTS " +
+                "(SELECT 1 FROM im WHERE code=? AND title='keyboard' AND keyboard <> '')",
+                arrayOf(table, LIME.DATABASE_CLOUD_IM_TRICODE_KEYBOARD, table))
+        }
     }
 
     private fun isMappingTable(table: String) =
@@ -3902,12 +3907,12 @@ open class LimeDB(private val mContext: Context) :
                         setImConfig(
                             LIME.DB_TABLE_PHONETIC,
                             "imkeys",
-                            ",-./0123456789;abcdefghijklmnopqrstuvwxyz'[]\\=<>?:\"{}|~!@#$%^&*()_+"
+                            BPMF_IMKEYS
                         )
                         setImConfig(
                             LIME.DB_TABLE_PHONETIC,
                             "imkeynames",
-                            "ㄝ|ㄦ|ㄡ|ㄥ|ㄢ|ㄅ|ㄉ|ˇ|ˋ|ㄓ|ˊ|˙|ㄚ|ㄞ|ㄤ|ㄇ|ㄖ|ㄏ|ㄎ|ㄍ|ㄑ|ㄕ|ㄘ|ㄛ|ㄨ|ㄜ|ㄠ|ㄩ|ㄙ|ㄟ|ㄣ|ㄆ|ㄐ|ㄋ|ㄔ|ㄧ|ㄒ|ㄊ|ㄌ|ㄗ|ㄈ|、|「|」|＼|＝|，|。|？|：|；|『|』|│|～|！|＠|＃|＄|％|︿|＆|＊|（|）|－|＋"
+                            BPMF_IMKEYNAMES
                         )
                     }
                     if (filename.name == "array.lime") {
@@ -3915,12 +3920,12 @@ open class LimeDB(private val mContext: Context) :
                         setImConfig(
                             LIME.DB_TABLE_ARRAY,
                             "imkeys",
-                            "abcdefghijklmnopqrstuvwxyz./;,?*#1#2#3#4#5#6#7#8#9#0"
+                            ARRAY_IMKEYS
                         )
                         setImConfig(
                             LIME.DB_TABLE_ARRAY,
                             "imkeynames",
-                            "1-|5⇣|3⇣|3-|3⇡|4-|5-|6-|8⇡|7-|8-|9-|7⇣|6⇣|9⇡|0⇡|1⇡|4⇡|2-|5⇡|7⇡|4⇣|2⇡|2⇣|6⇡|1⇣|9⇣|0⇣|0-|8⇣|？|＊|1|2|3|4|5|6|7|8|9|0"
+                            ARRAY_IMKEYNAMES
                         )
                     } else {
                         if (!selkey.isEmpty()) setImConfig(table, "selkey", selkey)
@@ -3948,6 +3953,7 @@ open class LimeDB(private val mContext: Context) :
                             imkeynames.toString()
                         )
                     }
+                    ensureKeyMetadata(database, table)
                     if (DEBUG) Log.i(
                         TAG,
                         "importTxtTable():update IM info: imkeys:" + imkeys + " imkeynames:" + imkeynames
@@ -3993,6 +3999,8 @@ open class LimeDB(private val mContext: Context) :
                             "hsu_symbol" -> kConfig =
                                 getKeyboardConfig(LIME.IM_PHONETIC_KEYBOARD_HSU)
                         }
+                    } else if (table == LIME.DB_TABLE_TRICODE) {
+                        kConfig = getKeyboardConfig(LIME.DATABASE_CLOUD_IM_TRICODE_KEYBOARD)
                     } else if (table == LIME.DB_TABLE_DAYI) {
                         kConfig = getKeyboardConfig("dayisym")
                     } else if (table == LIME.DB_TABLE_CJ4) {
@@ -5110,12 +5118,12 @@ open class LimeDB(private val mContext: Context) :
         db!!.beginTransaction()
         try {
             db!!.execSQL("ATTACH DATABASE " + attachedPath + " AS dict_src")
-            // Upsert basescore; keep score. INSERT defaults score to 0 for new words.
+            // Android 10 的 SQLite 不支援 UPSERT，沿用現有單字的學習分數。
             db!!.execSQL(
-                "INSERT INTO " + DICTIONARY_TABLE + " (word, basescore, score) " +
-                        "SELECT word, basescore, 0 FROM dict_src." + DICTIONARY_PAYLOAD_TABLE + " " +
-                        "WHERE true " +
-                        "ON CONFLICT(word) DO UPDATE SET basescore = excluded.basescore"
+                "INSERT OR REPLACE INTO $DICTIONARY_TABLE (word, basescore, score) " +
+                    "SELECT src.word, src.basescore, coalesce(old.score, 0) " +
+                    "FROM dict_src.$DICTIONARY_PAYLOAD_TABLE src " +
+                    "LEFT JOIN $DICTIONARY_TABLE old ON old.word = src.word"
             )
             db!!.execSQL(
                 "INSERT OR REPLACE INTO " + LIME.DB_TABLE_IM + " (code, title, desc) " +
@@ -5189,37 +5197,19 @@ open class LimeDB(private val mContext: Context) :
     }
 
     private fun checkHanDB() {
-        if (hanConverter == null) {
-            //Jeremy '11,9,8 update handconverdb to v2 with base score in TCSC table
-
-            val hanDBFile = LIMEUtilities.isFileExist(
-                mContext.getDatabasePath("hanconvert.db").getAbsolutePath()
-            )
-            if (hanDBFile != null &&
-                !hanDBFile.delete()
-            ) Log.w(TAG, "hanconvert.db file delete failed")
-            var hanDBV2File = LIMEUtilities.isFileNotExist(
-                mContext.getDatabasePath("hanconvertv2.db").getAbsolutePath()
-            )
-
-            if (DEBUG) Log.i(
-                TAG, "LimeDB: checkHanDB(): hanDBV2Filepaht:" +
-                        mContext.getDatabasePath("hanconvertv2.db").getAbsolutePath()
-            )
-
-            if (hanDBV2File != null) LIMEUtilities.copyRAWFile(
-                mContext.getResources().openRawResource(R.raw.hanconvertv2), hanDBV2File
-            )
-            else { // Jeremy '11,9,14 copy the db file if it's newer.
-                hanDBV2File = LIMEUtilities.isFileExist(
-                    mContext.getDatabasePath("hanconvertv2.db").getAbsolutePath()
-                )
-                if (hanDBV2File != null && mLIMEPref.getParameterLong("hanDBDate") != hanDBV2File.lastModified()) LIMEUtilities.copyRAWFile(
-                    mContext.getResources().openRawResource(R.raw.hanconvertv2),
-                    hanDBV2File
-                )
+        if (hanConverter != null) return
+        synchronized(LimeHanConverter::class.java) {
+            if (hanConverter != null) return
+            // 新舊繁簡字庫的 user_version 都是 59，舊檔的修改日期也無法辨別內容。
+            val live = mContext.getDatabasePath("hanconvertv2.db")
+            if (!hanDBIsCurrent || !live.isFile) {
+                try {
+                    LimeHanConverter.refresh(mContext, live)
+                    hanDBIsCurrent = true
+                } catch (e: Exception) {
+                    Log.w(TAG, "無法更新繁簡字庫，保留原檔", e)
+                }
             }
-
             hanConverter = LimeHanConverter(mContext)
         }
     }
@@ -6390,19 +6380,12 @@ open class LimeDB(private val mContext: Context) :
             unHoldDBConnection()
         }
 
-        if (hanConverter != null) hanConverter!!.close()
-
-        hanConverter = null
-        val hanDBFile = mContext.getDatabasePath("hanconvert.db")
-        hanDBFile.deleteOnExit()
-        val hanDB2File = mContext.getDatabasePath("hanconvertv2.db")
-        hanDB2File.deleteOnExit()
-
-        LIMEUtilities.copyRAWFile(
-            mContext.getResources().openRawResource(R.raw.hanconvertv2),
-            hanDB2File
-        )
-        hanConverter = LimeHanConverter(mContext)
+        synchronized(LimeHanConverter::class.java) {
+            hanConverter?.close()
+            hanConverter = null
+            hanDBIsCurrent = false
+            checkHanDB()
+        }
     }
 
     fun isDatabaseOnHold(): Boolean = Companion.isDatabaseOnHold
@@ -6430,7 +6413,8 @@ open class LimeDB(private val mContext: Context) :
         }
 
         @Volatile private var db: SQLiteDatabase? = null
-        internal const val DATABASE_VERSION = 104
+        internal const val DATABASE_VERSION = 105
+        private var hanDBIsCurrent = false
         private const val EMOJI_DATA_VERSION = "17.0"
 
         // Scored English dictionary payload (docs/ENG_AUTO_COMPLETION.md). Self-versioned via
@@ -6516,6 +6500,12 @@ open class LimeDB(private val mContext: Context) :
         //public final static String FIELD_DIC_score = "score";
         //public final static String FIELD_DIC_is = "isDictionary";
         // for keyToChar
+        private const val BPMF_IMKEYS = ",-./0123456789;abcdefghijklmnopqrstuvwxyz'[]\\=<>?:\"{}|~!@#$%^&*()_+"
+        private const val BPMF_IMKEYNAMES = "ㄝ|ㄦ|ㄡ|ㄥ|ㄢ|ㄅ|ㄉ|ˇ|ˋ|ㄓ|ˊ|˙|ㄚ|ㄞ|ㄤ|ㄇ|ㄖ|ㄏ|ㄎ|ㄍ|ㄑ|ㄕ|ㄘ|ㄛ|ㄨ|ㄜ|ㄠ|ㄩ|ㄙ|ㄟ|ㄣ|ㄆ|ㄐ|ㄋ|ㄔ|ㄧ|ㄒ|ㄊ|ㄌ|ㄗ|ㄈ|、|「|」|＼|＝|，|。|？|：|；|『|』|│|～|！|＠|＃|＄|％|︿|＆|＊|（|）|－|＋"
+        private const val ARRAY_IMKEYS = "abcdefghijklmnopqrstuvwxyz./;,?*#1#2#3#4#5#6#7#8#9#0"
+        private const val ARRAY_IMKEYNAMES = "1-|5⇣|3⇣|3-|3⇡|4-|5-|6-|8⇡|7-|8-|9-|7⇣|6⇣|9⇡|0⇡|1⇡|4⇡|2-|5⇡|7⇡|4⇣|2⇡|2⇣|6⇡|1⇣|9⇣|0⇣|0-|8⇣|？|＊|1|2|3|4|5|6|7|8|9|0"
+        private const val EZ_KEY = "',-./0123456789;=abcdefghijklmnopqrstuvwxyz[\\`"
+        private const val EZ_CHAR = "⺃|⼃|儿|㇏|⼛|鳥|⼁|車|糸|言|貝|雨|⼧|八|耳|寸|母|日|月|金|木|水|火|土|竹|戈|十|大|中|一|弓|人|心|手|口|尸|廾|山|女|田|乂|⼂|辶|⼕|的|厂"
         private const val DAYI_KEY = "1234567890qwertyuiopasdfghjkl;zxcvbnm,./"
         private const val DAYI_CHAR =
             "言|牛|目|四|王|門|田|米|足|金|石|山|一|工|糸|火|艸|木|口|耳|人|革|日|土|手|鳥|月|立|女|虫|心|水|鹿|禾|馬|魚|雨|力|舟|竹"
@@ -6888,22 +6878,44 @@ open class LimeDB(private val mContext: Context) :
             }
         }
 
-        private fun ensureCj4Schema(targetDb: SQLiteDatabase) {
+        // 升級備份時只能寫入傳進來的副本，不能經由共用連線更動現用資料庫。
+        internal fun ensureKeyMetadata(targetDb: SQLiteDatabase, table: String) {
+            val (keys, names) = when (table) {
+                LIME.DB_TABLE_PHONETIC -> BPMF_IMKEYS to BPMF_IMKEYNAMES
+                LIME.DB_TABLE_ARRAY -> ARRAY_IMKEYS to ARRAY_IMKEYNAMES
+                LIME.DB_TABLE_DAYI -> DAYI_KEY to DAYI_CHAR
+                LIME.DB_TABLE_EZ -> EZ_KEY to EZ_CHAR
+                LIME.DB_TABLE_CJ, LIME.DB_TABLE_CJ4, LIME.DB_TABLE_CJ5,
+                LIME.DB_TABLE_ECJ, LIME.DB_TABLE_SCJ -> CJ_KEY to CJ_CHAR
+                else -> return
+            }
+            if (!tableExists(targetDb, table) ||
+                !targetDb.rawQuery("SELECT 1 FROM $table LIMIT 1", null).use { it.moveToFirst() }) return
+            for ((title, value) in listOf("imkeys" to keys, "imkeynames" to names)) {
+                targetDb.delete("im", "code=? AND title=? AND ifnull(desc,'')=''", arrayOf(table, title))
+                targetDb.execSQL("INSERT INTO im(code,title,desc) SELECT ?,?,? " +
+                    "WHERE NOT EXISTS (SELECT 1 FROM im WHERE code=? AND title=?)",
+                    arrayOf(table, title, value, table, title))
+            }
+        }
+
+        internal fun ensureMappingSchema(targetDb: SQLiteDatabase) {
+            for (table in listOf(LIME.DB_TABLE_CJ4, LIME.DB_TABLE_TRICODE)) {
+                targetDb.execSQL("CREATE TABLE IF NOT EXISTS $table (" +
+                    "_id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, code3r TEXT, word TEXT, " +
+                    "related TEXT, score INTEGER, basescore INTEGER)")
+                targetDb.execSQL("CREATE INDEX IF NOT EXISTS ${table}_idx_code ON $table (code)")
+            }
+            targetDb.delete(LIME.DB_TABLE_KEYBOARD, "code=?", arrayOf(LIME.DB_TABLE_CJ4))
+            val keyboard = LIME.DATABASE_CLOUD_IM_TRICODE_KEYBOARD
             targetDb.execSQL(
-                "CREATE TABLE IF NOT EXISTS " + LIME.DB_TABLE_CJ4 + " (" +
-                        "_id INTEGER primary key autoincrement, " +
-                        "code text, " +
-                        "code3r text, " +
-                        "word text, " +
-                        "related text, " +
-                        "score integer, " +
-                        "'basescore' type integer)"
-            )
-            targetDb.execSQL("CREATE INDEX IF NOT EXISTS cj4_idx_code ON " + LIME.DB_TABLE_CJ4 + " (code)")
-            targetDb.delete(
-                LIME.DB_TABLE_KEYBOARD,
-                LIME.DB_KEYBOARD_COLUMN_CODE + " = ?",
-                arrayOf<String>(LIME.DB_TABLE_CJ4)
+                "INSERT INTO keyboard(code,name,desc,type,image,imkb,imshiftkb,engkb,engshiftkb," +
+                    "symbolkb,symbolshiftkb,defaultkb,defaultshiftkb,extendedkb,extendedshiftkb,disable) " +
+                    "SELECT ?, 'LIMENUMSYM2', 'LIME+數字符號鍵盤2', 'phone', 'lime_number_symbol_keyboard_priview', " +
+                    "'lime_num_sym2', 'lime_num_sym2_shift', 'lime_english_number', 'lime_english_shift', " +
+                    "'symbols', 'symbols_shift', '', '', '', '', 0 WHERE NOT EXISTS " +
+                    "(SELECT 1 FROM keyboard WHERE code=?)",
+                arrayOf(keyboard, keyboard)
             )
         }
 
@@ -6973,6 +6985,23 @@ open class LimeDB(private val mContext: Context) :
                             "tokenize=unicode61 \"remove_diacritics=1\", " +
                             "content=" + EMOJI_TABLE_DATA + ")"
                 )
+            }
+        }
+
+        // 舊版 SQLite 在清除無法載入的虛擬表後，須關閉副本連線才會忘記舊結構。
+        internal fun prepareEmojiRestore(copy: SQLiteDatabase) {
+            if (tableExists(copy, EMOJI_TABLE_FTS) && !isEmojiFtsTableUsable(copy)) {
+                // 沒有 FTS5 模組時，先用一般 DROP 釋放其附屬表，避免留下無主的索引頁。
+                val fts5 = copy.rawQuery(
+                    "SELECT 1 FROM sqlite_master WHERE name=? AND lower(sql) LIKE '%using fts5%'",
+                    arrayOf(EMOJI_TABLE_FTS)
+                ).use { it.moveToFirst() }
+                if (fts5) {
+                    for (suffix in listOf("data", "idx", "content", "docsize", "config")) {
+                        copy.execSQL("DROP TABLE IF EXISTS " + EMOJI_TABLE_FTS + "_" + suffix)
+                    }
+                }
+                dropEmojiFtsTable(copy)
             }
         }
 

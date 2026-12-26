@@ -1287,7 +1287,9 @@ open class LIMEKeyboardBaseView(context: Context, attrs: AttributeSet?, defStyle
                         drawableX = 0
                         drawableY = NUMBER_HINT_VERTICAL_ADJUSTMENT_PIXEL
                     } else {
-                        drawableHeight = key.height // icon.getIntrinsicHeight();
+                        drawableHeight = if (key.codes.firstOrNull() == LIMEBaseKeyboard.KEYCODE_RESTORE_WIDTH) {
+                            min(key.width, resources.getDimensionPixelSize(R.dimen.key_height))
+                        } else key.height
                         drawableWidth =
                             icon!!.getIntrinsicWidth() * drawableHeight / icon.getIntrinsicHeight()
                         drawableX = (key.width + padding.left - padding.right - drawableWidth) / 2

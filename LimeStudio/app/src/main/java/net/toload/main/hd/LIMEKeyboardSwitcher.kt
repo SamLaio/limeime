@@ -327,6 +327,8 @@ open class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: C
             "lime_number_shift" -> return R.xml.lime_number_shift
             "lime_number_symbol" -> return R.xml.lime_number_symbol
             "lime_number_symbol_shift" -> return R.xml.lime_number_symbol_shift
+            "lime_num_sym2" -> return R.xml.lime_num_sym2
+            "lime_num_sym2_shift" -> return R.xml.lime_num_sym2_shift
 
             else -> {
                 // Return 0 for unknown keyboard layouts (should not happen with valid database entries)
@@ -371,6 +373,7 @@ open class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: C
             LIME.IM_CJ5 -> "cj"
 
             LIME.IM_SCJ -> "limenum"
+            LIME.IM_TRICODE -> LIME.DATABASE_CLOUD_IM_TRICODE_KEYBOARD
             LIME.IM_DAYI,
             LIME.IM_DAYIUNI,
             LIME.IM_DAYIUNI_BIG5,
@@ -404,6 +407,7 @@ open class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: C
             LIME.IM_CJ5 -> if (shifted) "lime_cj_shift" else "lime_cj"
 
             LIME.IM_SCJ -> if (shifted) "lime_number_shift" else "lime_number"
+            LIME.IM_TRICODE -> if (shifted) "lime_num_sym2_shift" else "lime_num_sym2"
             LIME.IM_DAYI,
             LIME.IM_DAYIUNI,
             LIME.IM_DAYIUNI_BIG5,
@@ -470,6 +474,9 @@ open class LIMEKeyboardSwitcher(var mService: LIMEService, var mThemedContext: C
 
         var keyboardConfig: Keyboard? = null
 
+        if (localImCode.isNullOrEmpty() && imCode == LIME.IM_TRICODE) {
+            localImCode = LIME.DATABASE_CLOUD_IM_TRICODE_KEYBOARD
+        }
         if (localImCode == null || localImCode.isEmpty() || localImCode == "custom") {
             localImCode = "lime"
             if (kbMap != null) keyboardConfig = kbMap!!.get(localImCode)

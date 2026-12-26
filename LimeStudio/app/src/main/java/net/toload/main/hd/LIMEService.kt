@@ -190,6 +190,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         0 //Jeremy '12,5,22 force recreate keyboard if show arrow keys mode changes.
     private var mSplitKeyboard =
         0 //Jeremy '12,5,26 force recreate keyboard if split keyboard settings changes; 6/19 changed to int
+    private var mNumpadAnchor = 0
 
     @JvmField
     var hasMappingList: Boolean = false
@@ -798,6 +799,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             startupConfigRefreshed
                     || mShowArrowKeys != mLIMEPref!!.getShowArrowKeys() //Jeremy '12,5,22 recreate keyboard if the setting altered.
                     || mSplitKeyboard != mLIMEPref!!.getSplitKeyboard()
+                    || mNumpadAnchor != mLIMEPref!!.numpadAnchor
         ) //Jeremy '12,5,26 recreate keyboard if the setting altered.
 
         loadSettings()
@@ -959,6 +961,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         mPersistentLanguageMode = mLIMEPref!!.getPersistentLanguageMode()
         mShowArrowKeys = mLIMEPref!!.getShowArrowKeys()
         mSplitKeyboard = mLIMEPref!!.getSplitKeyboard()
+        mNumpadAnchor = mLIMEPref!!.numpadAnchor
 
         disable_physical_selection = mLIMEPref!!.getDisablePhysicalSelkey()
 
@@ -1912,6 +1915,12 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     }
 
     override fun onKey(primaryCode: Int, keyCodes: IntArray?, x: Int, y: Int) {
+        if (primaryCode == LIMEBaseKeyboard.KEYCODE_RESTORE_WIDTH) {
+            if (mInputView?.keyboard?.placement?.showRestore == true) {
+                applyKeyboardPosition(false, LIMEBaseKeyboard.SPLIT_KEYBOARD_NEVER)
+            }
+            return
+        }
         var primaryCode = primaryCode
         if (DEBUG) Log.i(
             TAG, ("OnKey(): primaryCode:" + primaryCode
@@ -3409,7 +3418,8 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         val actions: MutableList<Int?> = ArrayList<Int?>()
 
         //Jeremy '12,5,27 do not show split/merge keyboard option if in landscape mode and show arrow keys is on
-        val hasSplitOption = !(isLandScape && mShowArrowKeys > 0)
+        val numpad = mInputView?.keyboard?.isNumpad == true
+        val hasSplitOption = !numpad && !(isLandScape && mShowArrowKeys > 0)
 
         options.add(itemSettings)
         actions.add(ACTION_SETTINGS)
@@ -3421,6 +3431,10 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         actions.add(ACTION_KEYBOARD)
         options.add(itemSwitchSytemIM)
         actions.add(ACTION_METHOD)
+        if (numpad || !isLandScape) {
+            options.add(getString(if (numpad) R.string.numpad_anchor else R.string.keyboard_position))
+            actions.add(ACTION_KEYBOARD_POSITION)
+        }
         if (hasSplitOption) {
             options.add(itemSplitKeyboard)
             actions.add(ACTION_SPLIT_KEYBOARD)
@@ -3443,22 +3457,18 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                             INPUT_METHOD_SERVICE
                         )
                     ) as InputMethodManager).showInputMethodPicker()
+                    ACTION_KEYBOARD_POSITION -> showKeyboardPositionPicker(numpad)
 
                     ACTION_SPLIT_KEYBOARD -> {
-                        if (mSplitKeyboard == LIMEBaseKeyboard.SPLIT_KEYBOARD_NEVER) {
-                            if (isLandScape) mLIMEPref!!.setSplitKeyboard(LIMEBaseKeyboard.SPLIT_KEYBOARD_LANDSCAPD_ONLY)
-                            else mLIMEPref!!.setSplitKeyboard(LIMEBaseKeyboard.SPLIT_KEYBOARD_ALWAYS)
-                        } else if (mSplitKeyboard == LIMEBaseKeyboard.SPLIT_KEYBOARD_ALWAYS) {
-                            if (isLandScape) mLIMEPref!!.setSplitKeyboard(LIMEBaseKeyboard.SPLIT_KEYBOARD_NEVER)
-                            else mLIMEPref!!.setSplitKeyboard(LIMEBaseKeyboard.SPLIT_KEYBOARD_LANDSCAPD_ONLY)
-                        } else { // LIMEBaseKeyboard.SPLIT_KEYBOARD_LANDSCAPD_ONLY
-                            if (isLandScape) mLIMEPref!!.setSplitKeyboard(LIMEBaseKeyboard.SPLIT_KEYBOARD_NEVER)
-                            else mLIMEPref!!.setSplitKeyboard(LIMEBaseKeyboard.SPLIT_KEYBOARD_ALWAYS)
+                        val mode = when {
+                            isLandScape && (mSplitKeyboard == LIMEBaseKeyboard.SPLIT_KEYBOARD_ALWAYS ||
+                                mSplitKeyboard == LIMEBaseKeyboard.SPLIT_KEYBOARD_LANDSCAPD_ONLY) ->
+                                LIMEBaseKeyboard.SPLIT_KEYBOARD_NEVER
+                            isLandScape || mSplitKeyboard == LIMEBaseKeyboard.SPLIT_KEYBOARD_ALWAYS ->
+                                LIMEBaseKeyboard.SPLIT_KEYBOARD_LANDSCAPD_ONLY
+                            else -> LIMEBaseKeyboard.SPLIT_KEYBOARD_ALWAYS
                         }
-
-                        invalidateStartupConfigSnapshot()
-                        handleClose()
-                        mKeyboardSwitcher!!.resetKeyboards(true)
+                        applyKeyboardPosition(false, mode)
                     }
 
                     ACTION_VOICEINPUT -> startVoiceInput()
@@ -3473,6 +3483,42 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         window.setAttributes(lp)
         window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         mOptionsDialog!!.show()
+    }
+
+    private fun showKeyboardPositionPicker(numpad: Boolean) {
+        val labels = if (numpad) R.array.numpad_anchor_options else R.array.keyboard_position_options
+        val values = resources.getStringArray(
+            if (numpad) R.array.numpad_anchor_values else R.array.keyboard_position_values
+        )
+        val selected = if (numpad) mNumpadAnchor else mSplitKeyboard
+        val dialog = createDialogBuilder()
+            .setTitle(if (numpad) R.string.numpad_anchor else R.string.keyboard_position)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setSingleChoiceItems(labels, values.indexOf(selected.toString())) { picker, index ->
+                picker.dismiss()
+                applyKeyboardPosition(numpad, values[index].toInt())
+            }.create()
+        showKeyboardPicker(dialog)
+    }
+
+    private fun applyKeyboardPosition(numpad: Boolean, mode: Int) {
+        val pref = mLIMEPref ?: return
+        if (numpad) {
+            pref.numpadAnchor = mode
+            mNumpadAnchor = mode
+        } else {
+            pref.splitKeyboard = mode
+            mSplitKeyboard = mode
+        }
+        invalidateStartupConfigSnapshot()
+        val switcher = mKeyboardSwitcher ?: return
+        val shifted = mInputView?.isShifted ?: switcher.isShifted
+        val options = if (mEmojiSearchFocused) emojiSearchImeOptions(mImeOptions) else mImeOptions
+        switcher.resetKeyboards(true)
+        switcher.setKeyboardMode(activeIM, switcher.keyboardMode, options, switcher.isChinese,
+            switcher.isSymbols, shifted)
+        if (mCapsLock) (mInputView?.keyboard as? LIMEKeyboard)?.setShiftLocked(true)
+        refreshCandidateInputContainer()
     }
 
     private val activeReverseLookupOptions: MutableList<ReverseLookupOption?>
@@ -3738,19 +3784,19 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                 handleHanConvertSelection(position)
             })
 
-        mOptionsDialog = builder.create()
-        val window = mOptionsDialog!!.getWindow()
-        if (window != null) {
-            val lp = window.getAttributes()
-            // Use InputView window token since we always use embedded candidate view now
-            if (mInputView != null) {
-                lp.token = mInputView!!.getWindowToken()
+        showKeyboardPicker(builder.create())
+    }
+
+    private fun showKeyboardPicker(dialog: AlertDialog) {
+        mOptionsDialog = dialog
+        dialog.window?.let { window ->
+            window.attributes = window.attributes.apply {
+                token = mInputView?.windowToken
+                type = WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG
             }
-            lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_ATTACHED_DIALOG
-            window.setAttributes(lp)
             window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
         }
-        mOptionsDialog!!.show()
+        dialog.show()
     }
 
     private fun handleHanConvertSelection(position: Int) {
@@ -4994,7 +5040,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                 )
             }
 
-            LIME.IM_WB -> {
+            LIME.IM_WB, LIME.IM_TRICODE -> {
                 hasNumberMapping = false
                 hasSymbolMapping = true
                 mKeyboardSwitcher!!.setKeyboardMode(
@@ -7096,6 +7142,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         private const val ACTION_KEYBOARD = 3
         private const val ACTION_METHOD = 4
         private const val ACTION_SPLIT_KEYBOARD = 5
+        private const val ACTION_KEYBOARD_POSITION = 8
         private const val ACTION_VOICEINPUT = 6
 
 

@@ -40,11 +40,10 @@ import android.view.inputmethod.InputMethodSubtype
 import androidx.core.app.NotificationCompat
 import java.io.File
 import java.io.FileInputStream
-import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.IOException
-import java.net.MalformedURLException
+import java.security.MessageDigest
 import java.net.URL
 import java.net.URLConnection
 import java.util.ArrayList
@@ -627,115 +626,81 @@ class LIMEUtilities {
             (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker()
         }
 
-        /**
-         * Shared method to download a remote file.
-         * Supports both temporary file creation (for cache) and specific file creation (for persistent storage).
-         * 
-         * @param url The URL to download from
-         * @param targetFile The target file to write to (if null, creates temp file in cacheDir)
-         * @param cacheDir Context cache directory (required if targetFile is null)
-         * @param progressCallback Optional progress callback (can be null)
-         * @param abortFlagSupplier Optional supplier function that returns abort flag state (can be null)
-         * @return The downloaded file, or null if download failed
-         */
+        private fun openDownload(url: String): URLConnection =
+            URL(url).openConnection().apply {
+                connectTimeout = 15000
+                readTimeout = 30000
+                useCaches = false
+            }
+
+        internal fun dictionaryChecksum(name: String, sums: String): String {
+            require(name.matches(Regex("[a-z0-9]+\\.(zip|limedb)")))
+            val line = sums.lineSequence().single { it.endsWith("  $name") }
+            val hash = line.removeSuffix("  $name")
+            require(hash.matches(Regex("[0-9a-f]{64}")))
+            return hash
+        }
+
+        /** 先核對字庫清單和檔案，驗證成功後才交給匯入流程。 */
         @JvmStatic
         fun downloadRemoteFile(
             url: String?, targetFile: File?, cacheDir: File,
             progressCallback: DownloadProgressCallback?, abortFlagSupplier: AbortFlagSupplier?
         ): File? {
-            if (DEBUG) Log.i(TAG, "downloadRemoteFile() Starting: " + url)
-
+            var pending: File? = null
             try {
-                val downloadUrl = URL(url)
-                val conn = downloadUrl.openConnection()
-                conn.connect()
-                val `is` = conn.getInputStream()
-                val remoteFileSize = conn.getContentLength().toLong()
-                var downloadedSize: Long = 0
-
-                if (DEBUG) Log.i(TAG, "downloadRemoteFile() contentLength: " + remoteFileSize)
-
-                if (`is` == null) {
-                    throw RuntimeException("stream is null")
+                val base = LIME.DATABASE_CLOUD_URL_BASED
+                require(url != null && url.startsWith(base))
+                val name = url.removePrefix(base)
+                val sums = openDownload(base + "SHA256SUMS").getInputStream().bufferedReader().use {
+                    val buf = CharArray(65536)
+                    var offset = 0
+                    while (offset < buf.size) {
+                        val count = it.read(buf, offset, buf.size - offset)
+                        if (count < 0) break
+                        offset += count
+                    }
+                    require(offset < buf.size)
+                    String(buf, 0, offset)
                 }
-
-                val downloadedFile: File?
-                if (targetFile != null) {
-                    // Use specific target file
-                    val downloadFolder = targetFile.getParentFile()
-                    if (downloadFolder != null && !downloadFolder.exists()) {
-                        if (!downloadFolder.mkdirs()) {
-                            Log.w(
-                                TAG,
-                                "Failed to create target folder: " + downloadFolder.getAbsolutePath()
-                            )
+                val expected = dictionaryChecksum(name, sums)
+                val digest = MessageDigest.getInstance("SHA-256")
+                val dir = targetFile?.absoluteFile?.parentFile ?: cacheDir
+                if (!dir.isDirectory) check(dir.mkdirs())
+                val file = File.createTempFile(LIME.DATABASE_IM_TEMP, LIME.DATABASE_IM_TEMP_EXT, dir)
+                pending = file
+                val connection = openDownload(url)
+                connection.getInputStream().use { input ->
+                    val size = connection.contentLength
+                    val limit = 32 * 1024 * 1024
+                    require(size <= limit)
+                    file.outputStream().use { output ->
+                        var total = 0
+                        val buffer = ByteArray(LIME.BUFFER_SIZE_64KB)
+                        while (true) {
+                            if (abortFlagSupplier?.get() == true) return null
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            require(total <= limit)
+                            digest.update(buffer, 0, count)
+                            output.write(buffer, 0, count)
+                            if (size > 0) progressCallback?.onProgress((total * 100L / size).toInt())
                         }
                     }
-                    downloadedFile = targetFile
-                    if (downloadedFile.exists() && !downloadedFile.delete()) {
-                        Log.w(TAG, "Failed to delete existing downloadedFile")
-                    }
-                } else {
-                    // Create temp file in cache directory
-                    requireNotNull(cacheDir) { "cacheDir cannot be null when targetFile is null" }
-                    downloadedFile = File.createTempFile(
-                        LIME.DATABASE_IM_TEMP,
-                        LIME.DATABASE_IM_TEMP_EXT,
-                        cacheDir
-                    )
-                    downloadedFile.deleteOnExit()
                 }
-
-                FileOutputStream(downloadedFile).use { fos ->
-                    `is`.use { inputStream ->
-                        // Use 128KB buffer for better performance on modern devices
-                        val buf = ByteArray(LIME.BUFFER_SIZE_64KB)
-                        do {
-                            // Check abort flag if provided
-                            if (abortFlagSupplier != null && abortFlagSupplier.get()) {
-                                if (DEBUG) Log.i(TAG, "downloadRemoteFile() aborted by user")
-                                break
-                            }
-
-                            // InputStream.read() is already blocking and will wait for data
-                            val numread = inputStream.read(buf)
-                            if (numread <= 0) {
-                                break
-                            }
-
-                            fos.write(buf, 0, numread)
-                            downloadedSize += numread.toLong() // Track actual bytes downloaded
-
-                            // Update progress if callback provided and size is known
-                            if (progressCallback != null && remoteFileSize > 0) {
-                                val percent =
-                                    (downloadedSize.toFloat() / remoteFileSize.toFloat()) * 100
-                                progressCallback.onProgress(percent.toInt())
-                            }
-
-                            if (DEBUG) Log.i(
-                                TAG, ("downloadRemoteFile(), contentLength: " + remoteFileSize
-                                        + ", downloadedSize: " + downloadedSize)
-                            )
-                        } while (true)
-                    }
+                check(digest.digest().joinToString("") { "%02x".format(it) } == expected) {
+                    "字庫 SHA-256 不符"
                 }
-                return downloadedFile
-            } catch (e: FileNotFoundException) {
-                Log.e(
-                    TAG,
-                    "downloadRemoteFile() FileNotFoundException: can't open file for writing.",
-                    e
-                )
-            } catch (e: MalformedURLException) {
-                Log.e(TAG, "downloadRemoteFile() MalformedURLException: " + url, e)
-            } catch (e: IOException) {
-                Log.e(TAG, "downloadRemoteFile() IOException: " + e.message, e)
+                if (targetFile != null) check(file.renameTo(targetFile))
+                pending = null
+                return targetFile ?: file
             } catch (e: Exception) {
-                Log.e(TAG, "downloadRemoteFile() Exception: " + e.message, e)
+                Log.e(TAG, "下載或驗證字庫失敗", e)
+                return null
+            } finally {
+                pending?.delete()
             }
-            if (DEBUG) Log.i(TAG, "downloadRemoteFile() failed.")
-            return null
         }
     }
 }
