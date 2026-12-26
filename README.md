@@ -10,9 +10,9 @@ Lime-Sam 版本以 Android API 21 至 36 相容性、輸入法核心穩定性、
 
 ### 最新版本
 
-- 版本：v0.10
-- 主版：[release.apk](https://github.com/SamLaio/limeime/releases/download/v0.10/release.apk)
-- 無 KeePass 版：[release_remove-keepass.apk](https://github.com/SamLaio/limeime/releases/download/v0.10/release_remove-keepass.apk)
+- 版本：v0.11
+- 主版：[release.apk](https://github.com/SamLaio/limeime/releases/download/v0.11/release.apk)
+- 無 KeePass 版：[release_remove-keepass.apk](https://github.com/SamLaio/limeime/releases/download/v0.11/release_remove-keepass.apk)
 
 ## 版本與相容性
 
@@ -24,7 +24,7 @@ Lime-Sam 版本以 Android API 21 至 36 相容性、輸入法核心穩定性、
 
 ## 目前功能狀態
 
-- 支援行列、倉頡、大易、注音、拼音、筆順五碼等 LIME 既有輸入法資料庫與自訂字根匯入。
+- 支援行列、三碼、倉頡、大易、注音、拼音、筆順五碼等 LIME 既有輸入法資料庫與自訂字根匯入。
 - 更新行列10資料庫，並改用哈哈倉頡 `.limedb` 取代舊倉頡四資料庫。
 - 匯入 `.limedb` 時會對齊來源與目標欄位，避免不同資料庫 schema 造成匯入失敗。
 - 支援候選列 Emoji 按鈕、Emoji 搜尋與內建 Emoji 資料表。結束搜尋後會回到原本的鍵盤模式與符號頁。
@@ -118,7 +118,7 @@ entry cache 內的密碼與指定卡片欄位會以資料庫密碼、金鑰或�
 
 - 裝置品牌與型號（例如：Samsung Galaxy S23）
 - Android 版本與 API 等級（例如：Android 14 / API 34）
-- App 版本（例如：v0.10）
+- App 版本（例如：v0.11）
 - 安裝來源（GitHub Release 或歷史版本 APK）
 - 問題發生步驟與預期結果
 - 實際結果與錯誤訊息（若有）
