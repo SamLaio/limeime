@@ -37,6 +37,8 @@ import android.widget.LinearLayout
 import net.toload.main.hd.global.LIME
 import net.toload.main.hd.LIMEService
 import net.toload.main.hd.R
+import net.toload.main.hd.keyboard.KeyboardPlacement
+import net.toload.main.hd.keyboard.LIMEKeyboardView
 
 class CandidateInInputViewContainer(context: Context, attrs: AttributeSet?) :
     LinearLayout(context, attrs),
@@ -48,6 +50,10 @@ class CandidateInInputViewContainer(context: Context, attrs: AttributeSet?) :
     private var mActionRow: View? = null
     private var mRightButtonParent: View? = null
     private var mCandidateView: CandidateView? = null
+    private var keyboardView: LIMEKeyboardView? = null
+    internal val placement: KeyboardPlacement
+        get() = keyboardView?.takeIf { it.visibility == View.VISIBLE }?.keyboard?.placement
+            ?: KeyboardPlacement.FULL
     private var mService: LIMEService? = null
     private var mIdleToolsRevealReady = true
     private val mRevealIdleToolsRunnable = Runnable {
@@ -68,6 +74,7 @@ class CandidateInInputViewContainer(context: Context, attrs: AttributeSet?) :
     fun initViews() {
         if (DEBUG) Log.i(TAG, "initViews()")
         if (mCandidateView == null) {
+            keyboardView = findViewById(R.id.keyboard)
             val buttonRightExpand = findViewById<View>(R.id.candidate_right_parent)
             mRightButtonParent = buttonRightExpand
             if (buttonRightExpand is ViewGroup) {
@@ -189,9 +196,24 @@ class CandidateInInputViewContainer(context: Context, attrs: AttributeSet?) :
         return mService != null && mService!!.isComposingOrSearchingCandidates
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val row = mActionRow
+        val position = placement
+        if (row != null && (row.paddingLeft != position.left || row.paddingRight != position.right)) {
+            row.setPadding(position.left, row.paddingTop, position.right, row.paddingBottom)
+            // 換版面或隱藏軟鍵盤時，先讓候選列用剩餘寬度量測，避免沿用舊的固定寬度。
+            (mCandidateView?.layoutParams as? LayoutParams)?.apply {
+                width = 0
+                weight = 1f
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
     fun updateCandidateViewWidthConstraint() {
         post {
-            val containerWidth = width
+            val position = placement
+            val containerWidth = width - position.left - position.right
             val candidateView = mCandidateView
             if (containerWidth > 0 && candidateView != null) {
                 val isEmpty = candidateView.isEmpty
@@ -244,7 +266,10 @@ class CandidateInInputViewContainer(context: Context, attrs: AttributeSet?) :
         ) {
             val candidateRowHeight = candidateRowHeight()
             val actionWidth = resources.getDimensionPixelSize(R.dimen.candidate_expand_button_width)
-            if (isRightEdgeActionTap(ev.x, ev.y, width, candidateRowHeight, actionWidth)) {
+            val position = placement
+            val right = width - position.right
+            if (ev.x < right && isRightEdgeActionTap(ev.x - position.left, ev.y - (mActionRow?.top ?: 0),
+                    right - position.left, candidateRowHeight, actionWidth)) {
                 toggleCandidatePopup()
                 performClick()
                 return true

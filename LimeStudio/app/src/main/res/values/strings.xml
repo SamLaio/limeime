@@ -407,8 +407,8 @@
     <string name="ime_setting">喜好設定</string>
     <string name="input_method">系統輸入法切換</string>
     <string name="experienced_device">開發測試裝置</string>
-    <string name="license">版權聲明</string>
-    <string name="license_detail">LIME-HD 是一個輸入法框架程式，旨在提供 Android 裝置中文輸入法程式。\n組織或個人由網路自行下載之輸入法字根及字典檔案若有版權上的爭議，請自行向原作者取得授權，本程式不負擔其所產生的任何法律及版權上的責任。\n完整資訊請參考 LIME Project 網站上的版權聲明  http://code.google.com/p/limeime/。</string>
+    <string name="license">上游 LIME 版權聲明</string>
+    <string name="license_detail">各字庫適用原作者的授權條款，請從「新增輸入法」選單查看「字庫來源與授權」。</string>
 
     <!-- Symbols that are commonly considered record separators in this language -->
     <string name="word_separators">\u0020.,;:!?\n()[]*&amp;@{}/&lt;&gt;_+=|&quot;</string>
@@ -1288,9 +1288,9 @@
     <!-- Migrated hardcoded UI text -->
     <string name="about_label_license">授權</string>
     <string name="about_label_source_code">原始碼</string>
-    <string name="about_label_source_version">來源版號</string>
+    <string name="about_label_source_version">上游基礎版號</string>
     <string name="about_label_version">版本</string>
-    <string name="about_license_link">版權聲明</string>
+    <string name="about_license_link">上游 LIME 版權聲明</string>
     <string name="ui_fragment_db_manager_text_001">備份包含所有字根、關聯字及喜好設定。</string>
     <string name="ui_fragment_db_manager_text_002">還原後鍵盤將重新載入資料庫。</string>
     <string name="ui_fragment_db_manager_text_003">還原預設資料庫</string>
@@ -1349,6 +1349,7 @@
     <string name="im_install_family_scj">快倉</string>
     <string name="im_install_family_ecj">速成</string>
     <string name="im_install_family_dayi">大易</string>
+    <string name="im_install_family_tricode">三碼</string>
     <string name="im_install_family_ez">輕鬆</string>
     <string name="im_install_family_array">行列</string>
     <string name="im_install_family_array10">行列10</string>
@@ -1357,6 +1358,10 @@
     <string name="im_install_family_pinyin">拼音</string>
     <string name="im_install_family_custom">自建</string>
     <string name="im_install_family_related">關聯字庫</string>
+    <string name="dictionary_source">字庫來源與授權</string>
+    <string name="dictionary_open_source">檢視原始檔與授權</string>
+    <string name="dictionary_source_info">字庫由 Lime-Sam 提供，下載後會核對 SHA-256。\n%1$s\n\n碼表取自上游 LIME。三碼由無書自通提供，採 CC BY-NC-SA 4.0。DIME 智慧選字詞庫採 CC BY 4.0，上游已篩選詞對並換算分數。繁簡對照取自 OpenCC。各碼表適用原作者的授權條款。</string>
+    <string name="dictionary_download_failed">字庫下載或驗證失敗，請稍後再試。原有字庫已保留。</string>
     <string name="im_install_variant_openvanilla_phonetic">OpenVanilla 注音字根</string>
     <string name="im_install_variant_openvanilla_phonetic_big5">OpenVanilla 注音字根 (BIG5字集)</string>
     <string name="im_install_variant_phonetic_complete">注音連打字根</string>
@@ -1372,8 +1377,9 @@
     <string name="im_install_variant_openvanilla_dayi">OpenVanilla 大易字根</string>
     <string name="im_install_variant_dayi_unicode_char">Unicode 3+4 碼單字版</string>
     <string name="im_install_variant_dayi_unicode_phrase">Unicode 3+4 碼詞庫版</string>
+    <string name="im_install_variant_tricode">三碼字元（限非商用）</string>
     <string name="im_install_variant_ez">輕鬆字根</string>
-    <string name="im_install_variant_array">老刀行列字根</string>
+    <string name="im_install_variant_array">行列 30 字根</string>
     <string name="im_install_variant_array10">老刀行列10字根</string>
     <string name="im_install_variant_wb">筆順五碼字根</string>
     <string name="im_install_variant_hs_full">華象完整版</string>

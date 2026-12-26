@@ -168,6 +168,9 @@ open class LIMEKeyboardView : LIMEKeyboardBaseView {
 
     private fun isTouchOnSpaceKey(x: Int, y: Int): Boolean {
         val currentKeyboard = keyboard ?: return false
+        val position = currentKeyboard.placement
+        if (position != KeyboardPlacement.FULL &&
+            (x < position.left || x >= currentKeyboard.minWidth - position.right)) return false
         for (key in currentKeyboard.keys) {
             if (key.codes != null && key.codes.isNotEmpty() &&
                 key.codes[0] == LIMEBaseKeyboard.KEYCODE_SPACE &&

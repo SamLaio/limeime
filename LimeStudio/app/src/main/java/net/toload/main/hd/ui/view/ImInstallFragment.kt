@@ -164,12 +164,12 @@ class ImInstallFragment : Fragment() {
         })
         toolbar.inflateMenu(R.menu.im_install_menu)
         toolbar.setOnMenuItemClickListener { item: MenuItem? ->
-            if (item!!.getItemId() == R.id.action_refresh) {
-                loadFamilyListAsync()
-                true
-            } else {
-                false
+            when (item?.itemId) {
+                R.id.action_refresh -> loadFamilyListAsync()
+                R.id.action_dictionary_source -> showDictionarySource()
+                else -> return@setOnMenuItemClickListener false
             }
+            true
         }
 
         val rv = rootView.findViewById<RecyclerView>(R.id.im_install_list)
@@ -181,6 +181,22 @@ class ImInstallFragment : Fragment() {
         loadFamilyListAsync()
 
         return rootView
+    }
+
+    private fun showDictionarySource() {
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.dictionary_source)
+            .setMessage(getString(R.string.dictionary_source_info, LIME.DATABASE_REPOSITORY))
+            .setPositiveButton(R.string.dictionary_open_source) { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(LIME.DATABASE_REPOSITORY)))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    android.widget.Toast.makeText(requireContext(), LIME.DATABASE_REPOSITORY,
+                        android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     override fun onDestroyView() {
@@ -335,7 +351,7 @@ class ImInstallFragment : Fragment() {
         val phonetic: MutableList<CloudVariant> = ArrayList<CloudVariant>()
         phonetic.add(
             CloudVariant(
-                getString(R.string.im_install_variant_openvanilla_phonetic), "34,838", "589 KB",
+                getString(R.string.im_install_variant_openvanilla_phonetic), "97,925", "1,361 KB",
                 LIME.DATABASE_CLOUD_IM_PHONETIC
             )
         )
@@ -349,13 +365,13 @@ class ImInstallFragment : Fragment() {
         )
         phonetic.add(
             CloudVariant(
-                getString(R.string.im_install_variant_phonetic_complete), "95,029", "2.8 MB",
+                getString(R.string.im_install_variant_phonetic_complete), "94,945", "2,937 KB",
                 LIME.DATABASE_CLOUD_IM_PHONETICCOMPLETE
             )
         )
         phonetic.add(
             CloudVariant(
-                getString(R.string.im_install_variant_phonetic_complete_big5), "76,122", "2.3 MB",
+                getString(R.string.im_install_variant_phonetic_complete_big5), "76,122", "2,441 KB",
                 LIME.DATABASE_CLOUD_IM_PHONETICCOMPLETE_BIG5
             )
         )
@@ -375,19 +391,19 @@ class ImInstallFragment : Fragment() {
         val cj: MutableList<CloudVariant> = ArrayList<CloudVariant>()
         cj.add(
             CloudVariant(
-                getString(R.string.im_install_variant_cj), "28,596", "830 KB",
+                getString(R.string.im_install_variant_cj), "37,244", "618 KB",
                 LIME.DATABASE_CLOUD_IM_CJ
             )
         )
         cj.add(
             CloudVariant(
-                getString(R.string.im_install_variant_cj_big5), "13,859", "506 KB",
+                getString(R.string.im_install_variant_cj_big5), "16,692", "286 KB",
                 LIME.DATABASE_CLOUD_IM_CJ_BIG5
             )
         )
         cj.add(
             CloudVariant(
-                getString(R.string.im_install_variant_cj_hk), "30,278", "884 KB",
+                getString(R.string.im_install_variant_cj_hk), "37,202", "617 KB",
                 LIME.DATABASE_CLOUD_IM_CJHK
             )
         )
@@ -402,7 +418,7 @@ class ImInstallFragment : Fragment() {
         val cj4: MutableList<CloudVariant> = ArrayList<CloudVariant>()
         cj4.add(
             CloudVariant(
-                getString(R.string.im_install_variant_cj4), "33,021", "598 KB",
+                getString(R.string.im_install_variant_cj4), "33,044", "496 KB",
                 LIME.DATABASE_CLOUD_IM_CJ4
             )
         )
@@ -422,7 +438,7 @@ class ImInstallFragment : Fragment() {
         val cj5: MutableList<CloudVariant> = ArrayList<CloudVariant>()
         cj5.add(
             CloudVariant(
-                getString(R.string.im_install_variant_cj5), "24,004", "491 KB",
+                getString(R.string.im_install_variant_cj5), "35,871", "592 KB",
                 LIME.DATABASE_CLOUD_IM_CJ5
             )
         )
@@ -442,7 +458,7 @@ class ImInstallFragment : Fragment() {
         val scj: MutableList<CloudVariant> = ArrayList<CloudVariant>()
         scj.add(
             CloudVariant(
-                getString(R.string.im_install_variant_scj), "74,250", "1.4 MB",
+                getString(R.string.im_install_variant_scj), "77,295", "1,151 KB",
                 LIME.DATABASE_CLOUD_IM_SCJ
             )
         )
@@ -500,7 +516,7 @@ class ImInstallFragment : Fragment() {
         )
         dayi.add(
             CloudVariant(
-                getString(R.string.im_install_variant_dayi_unicode_phrase), "117,766", "2.6 MB",
+                getString(R.string.im_install_variant_dayi_unicode_phrase), "117,530", "2,784 KB",
                 LIME.DATABASE_CLOUD_IM_DAYIUNIP
             )
         )
@@ -516,11 +532,25 @@ class ImInstallFragment : Fragment() {
             )
         )
 
+        // 三碼
+        val tricode = mutableListOf(
+            CloudVariant(
+                getString(R.string.im_install_variant_tricode), "23,614", "372 KB",
+                LIME.DATABASE_CLOUD_IM_TRICODE
+            )
+        )
+        list.add(
+            ImFamily(
+                LIME.DB_TABLE_TRICODE, getString(R.string.im_install_family_tricode), tricode,
+                true, false, false, R.drawable.ic_textformat_alt
+            )
+        )
+
         // 輕鬆
         val ez: MutableList<CloudVariant> = ArrayList<CloudVariant>()
         ez.add(
             CloudVariant(
-                getString(R.string.im_install_variant_ez), "14,422", "237 KB",
+                getString(R.string.im_install_variant_ez), "14,422", "253 KB",
                 LIME.DATABASE_CLOUD_IM_EZ
             )
         )
@@ -535,7 +565,7 @@ class ImInstallFragment : Fragment() {
         val array: MutableList<CloudVariant> = ArrayList<CloudVariant>()
         array.add(
             CloudVariant(
-                getString(R.string.im_install_variant_array), "32,386", "524 KB",
+                getString(R.string.im_install_variant_array), "32,851", "596 KB",
                 LIME.DATABASE_CLOUD_IM_ARRAY
             )
         )
@@ -555,7 +585,7 @@ class ImInstallFragment : Fragment() {
         val array10: MutableList<CloudVariant> = ArrayList<CloudVariant>()
         array10.add(
             CloudVariant(
-                getString(R.string.im_install_variant_array10), "32,120", "558 KB",
+                getString(R.string.im_install_variant_array10), "32,120", "546 KB",
                 LIME.DATABASE_CLOUD_IM_ARRAY10
             )
         )
@@ -590,25 +620,25 @@ class ImInstallFragment : Fragment() {
         val hs: MutableList<CloudVariant> = ArrayList<CloudVariant>()
         hs.add(
             CloudVariant(
-                getString(R.string.im_install_variant_hs_full), "183,659", "3.5 MB",
+                getString(R.string.im_install_variant_hs_full), "190,506", "3,676 KB",
                 LIME.DATABASE_CLOUD_IM_HS
             )
         )
         hs.add(
             CloudVariant(
-                getString(R.string.im_install_variant_hs_v1), "50,845", "830 KB",
+                getString(R.string.im_install_variant_hs_v1), "50,829", "830 KB",
                 LIME.DATABASE_CLOUD_IM_HS_V1
             )
         )
         hs.add(
             CloudVariant(
-                getString(R.string.im_install_variant_hs_v2), "50,838", "834 KB",
+                getString(R.string.im_install_variant_hs_v2), "50,827", "834 KB",
                 LIME.DATABASE_CLOUD_IM_HS_V2
             )
         )
         hs.add(
             CloudVariant(
-                getString(R.string.im_install_variant_hs_v3), "64,324", "1000 KB",
+                getString(R.string.im_install_variant_hs_v3), "64,310", "1,076 KB",
                 LIME.DATABASE_CLOUD_IM_HS_V3
             )
         )

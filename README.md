@@ -50,6 +50,12 @@ Lime-Sam 版本以 Android API 21 至 36 相容性、輸入法核心穩定性、
 
 ## 重要使用說明
 
+### 新增輸入法與鍵盤位置（0.11）
+
+- 在「新增輸入法」選擇要安裝的字根，包含行列 30、三碼、倉頡與注音。從 [Lime-Sam 字庫](https://github.com/SamLaio/limeime-database)下載後，App 會先核對 SHA-256 再匯入。可從右上角選單開啟「字庫來源與授權」。三碼僅限免費非商業使用。
+- 更新 App 會保留已安裝的碼表。如要更換版本，請先備份，再重新安裝該字根並選擇是否還原學習記錄。
+- 在「單手與分離鍵盤」選擇直向靠左或靠右。點鍵盤旁的箭頭可恢復全寬。「數字鍵盤位置」可另外設定靠左、置中或靠右。
+
 ### 長按字母鍵編輯文字
 
 在「喜好設定」→「輸入法行為」開啟「長按字母鍵編輯文字」。此功能預設關閉，開啟後短按仍會輸入字母，長按則執行下列動作，大小寫皆可。
@@ -105,13 +111,6 @@ Lime-Sam 鍵盤可直接使用內建語音輸入。第一次使用時請在設�
 設定頁的 KeePass 區塊可設定資料庫、金鑰與密碼。資料庫支援本機檔案、WebDAV 與 FTP，遠端資料庫會先建立本機 KDBX 暫存檔；app 內瀏覽與鍵盤搜尋使用本機 entry cache，加速開啟。
 
 entry cache 內的密碼與指定卡片欄位會以資料庫密碼、金鑰或密碼加金鑰衍生出的金鑰加密。只有在已解鎖並選取項目後，才會解密該項目的密碼、CVV 等敏感欄位並顯示於 KeePass 鍵盤按鈕。同步時以本機暫存 KDBX 做 base/local/remote 差分合併，不會把 entry cache 的加密 payload 寫回 KDBX。
-
-### Google Play 最後上架版本
-
-- 版本標籤：5.2.4-530
-- APK：app-release.apk
-- Android 實際可用版本：Android 4.0.1 (API 14) 至 Android 12 (API 32)
-- 下載連結：[limeime-524-530.apk](https://github.com/gontera/LIME-IME/raw/refs/heads/main/limeime-524-530.apk)
 
 ## 問題回報
 

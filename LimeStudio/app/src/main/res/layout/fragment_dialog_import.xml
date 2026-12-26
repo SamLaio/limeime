@@ -144,13 +144,23 @@
                     android:id="@+id/btnImportWb" />
             </LinearLayout>
 
-            <Button
+            <LinearLayout
+                android:orientation="horizontal"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="@string/im_hs"
-                android:id="@+id/btnImportHs"
-                android:layout_gravity="center_horizontal"
-                android:layout_weight="1" />
+                android:layout_height="wrap_content">
+                <Button
+                    android:layout_weight="1"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/im_hs"
+                    android:id="@+id/btnImportHs" />
+                <Button
+                    android:layout_weight="1"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:text="@string/im_install_family_tricode"
+                    android:id="@+id/btnImportTricode" />
+            </LinearLayout>
 
             <Button
                 android:layout_width="match_parent"

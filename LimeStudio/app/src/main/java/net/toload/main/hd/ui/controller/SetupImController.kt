@@ -314,11 +314,9 @@ class SetupImController(context: Context, dbServer: DBServer, searchServer: Sear
                         null
                     )
 
-                    val minFileSizeBytes = 100000
-                    if (tempfile == null || tempfile.length() < minFileSizeBytes) {
-                        tempfile?.delete()
+                    if (tempfile == null) {
                         hideProgress(settingsView)
-                        handleError(settingsView, context.getString(R.string.error_import_db), null)
+                        handleError(settingsView, context.getString(R.string.dictionary_download_failed), null)
                         return@Runnable
                     }
 

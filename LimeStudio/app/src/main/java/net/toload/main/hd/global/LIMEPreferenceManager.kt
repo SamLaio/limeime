@@ -27,7 +27,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.preference.PreferenceManager
 import java.util.ArrayList
-import java.util.HashMap
 import java.util.HashSet
 import java.util.Set
 import kotlin.math.max
@@ -313,93 +312,12 @@ class LIMEPreferenceManager(private val ctx: Context) {
         }
 
     fun syncIMActivatedState(imlist: MutableList<ImConfig?>) {
-        val state = StringBuilder()
-        val imMap = HashMap<String?, String?>()
-        for (i in imlist) {
-            if (i == null || i.isDisable) {
-                continue
-            }
-            imMap.put(i.code, i.code)
+        val enabledCodes = imlist.mapNotNullTo(HashSet<String?>()) { im ->
+            if (im == null || im.isDisable) null else im.code
         }
-
-        if (imMap.get(LIME.IM_CUSTOM) != null) {
-            state.append("0")
-        }
-
-        if (imMap.get(LIME.IM_CJ) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("1")
-        }
-        if (imMap.get(LIME.IM_SCJ) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("2")
-        }
-        if (imMap.get(LIME.IM_CJ5) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("3")
-        }
-        if (imMap.get(LIME.IM_ECJ) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("4")
-        }
-        if (imMap.get(LIME.IM_DAYI) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("5")
-        }
-        if (imMap.get(LIME.IM_PHONETIC) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("6")
-        }
-        if (imMap.get(LIME.IM_EZ) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("7")
-        }
-        if (imMap.get(LIME.IM_ARRAY) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("8")
-        }
-        if (imMap.get(LIME.IM_ARRAY10) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("9")
-        }
-        if (imMap.get(LIME.IM_WB) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("10")
-        }
-        if (imMap.get(LIME.IM_HS) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("11")
-        }
-        if (imMap.get(LIME.IM_PINYIN) != null) {
-            if (state.length > 0) {
-                state.append(";")
-            }
-            state.append("12")
-        }
-
-        this.iMActivatedState = state.toString()
+        iMActivatedState = LIME.IM_CODES.indices
+            .filter { LIME.IM_CODES[it] in enabledCodes }
+            .joinToString(";")
     }
 
     var iMActivatedState: String?
@@ -600,7 +518,7 @@ class LIMEPreferenceManager(private val ctx: Context) {
         get() {
             val sp =
                 PreferenceManager.getDefaultSharedPreferences(ctx)
-            return sp.getString("split_keyboard_mode", "0")!!.toInt()
+            return sp.getString("split_keyboard_mode", "0")?.toIntOrNull()?.takeIf { it in 0..4 } ?: 0
         }
         set(mode) {
             val sp =
@@ -609,6 +527,15 @@ class LIMEPreferenceManager(private val ctx: Context) {
                 sp,
                 "split_keyboard_mode",
                 mode.toString()
+            )
+        }
+
+    var numpadAnchor: Int
+        get() = PreferenceManager.getDefaultSharedPreferences(ctx)
+            .getString("numpad_anchor", "0")?.toIntOrNull()?.takeIf { it in 0..3 } ?: 0
+        set(value) {
+            putStringAndBumpStartupConfigVersionIfChanged(
+                PreferenceManager.getDefaultSharedPreferences(ctx), "numpad_anchor", value.toString()
             )
         }
 
@@ -1033,7 +960,7 @@ class LIMEPreferenceManager(private val ctx: Context) {
         private fun isStartupConfigPreferenceKey(key: String?): Boolean {
             if (key == null) return false
             when (key) {
-                "keyboard_state", "keyboard_list", "show_arrow_key", "split_keyboard_mode", "keyboard_theme", "language_mode", "persistent_language_mode", "phonetic_keyboard_type", "number_row_in_english" -> return true
+                "keyboard_state", "keyboard_list", "show_arrow_key", "split_keyboard_mode", "numpad_anchor", "keyboard_theme", "language_mode", "persistent_language_mode", "phonetic_keyboard_type", "number_row_in_english" -> return true
                 else -> return key.endsWith("_keyboard_type")
             }
         }

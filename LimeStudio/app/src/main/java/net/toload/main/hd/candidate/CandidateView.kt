@@ -72,6 +72,7 @@ import net.toload.main.hd.data.Mapping
 import net.toload.main.hd.global.DiagnosticLog
 import net.toload.main.hd.global.LIME
 import net.toload.main.hd.global.LIMEPreferenceManager
+import net.toload.main.hd.keyboard.KeyboardPlacement
 import net.toload.main.hd.LIMEService
 import net.toload.main.hd.R
 import net.toload.main.hd.voice.DictationState
@@ -427,6 +428,11 @@ open class CandidateView @Suppress("deprecation") constructor(
     */
     private fun resetWidth() {
         if (DEBUG) Log.i(TAG, "resetWidth() mHeight:" + mHeight)
+        val container = parent?.parent as? CandidateInInputViewContainer
+        if (container != null && container.placement != KeyboardPlacement.FULL) {
+            layoutParams = LinearLayout.LayoutParams(0, mHeight, 1f)
+            return
+        }
         var candiWidth = mScreenWidth
         if (!this.isEmpty) candiWidth -= mContext.getResources()
             .getDimensionPixelSize(R.dimen.candidate_dismiss_button_width)
@@ -532,7 +538,10 @@ open class CandidateView @Suppress("deprecation") constructor(
             container = container.parent
         }
         val keyboard = container as? CandidateInInputViewContainer
-        val popupWidth = keyboard?.width?.takeIf { it > 0 } ?: mScreenWidth
+        val popupLeft = keyboard?.placement?.left ?: 0
+        val popupRight = keyboard?.placement?.right ?: 0
+        val popupWidth = ((keyboard?.width?.takeIf { it > 0 } ?: mScreenWidth) - popupLeft - popupRight)
+            .coerceAtLeast(1)
         mPopupCandidateView!!.mScreenWidth = popupWidth
         mPopupCandidateView!!.setSuggestions(suggestions)
 
@@ -574,7 +583,7 @@ open class CandidateView @Suppress("deprecation") constructor(
 
         if (mCandidatePopupWindow!!.isShowing()) {
             if (DEBUG) Log.i(TAG, "doUpdateCandidatePopup(),mCandidatePopup.isShowing ")
-            mCandidatePopupWindow!!.update(popupWidth, popHeight)
+            mCandidatePopupWindow!!.update(popupLeft, 0, popupWidth, popHeight)
         } else {
             mCandidatePopupWindow!!.setWidth(popupWidth)
             mCandidatePopupWindow!!.setHeight(popHeight)
@@ -582,8 +591,8 @@ open class CandidateView @Suppress("deprecation") constructor(
             // when physical key events hide the soft keyboard.
             mCandidatePopupWindow!!.showAtLocation(
                 getRootView(),
-                Gravity.BOTTOM or Gravity.START,
-                0,
+                Gravity.BOTTOM or Gravity.LEFT,
+                popupLeft,
                 0
             )
             mPopupScrollView!!.scrollTo(0, 0)
@@ -1901,7 +1910,7 @@ open class CandidateView @Suppress("deprecation") constructor(
     open fun selectNextRow() {
         if (mSuggestions == null) return
         if (mCandidatePopupWindow != null && mCandidatePopupWindow!!.isShowing()) mPopupCandidateView!!.selectNextRow()
-        else if (mScreenWidth < mTotalWidth) showCandidatePopup()
+        else if ((width.takeIf { it > 0 } ?: mScreenWidth) < mTotalWidth) showCandidatePopup()
     }
 
     open fun selectPrevRow() {

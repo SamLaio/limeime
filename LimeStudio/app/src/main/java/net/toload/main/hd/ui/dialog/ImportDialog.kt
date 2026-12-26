@@ -247,6 +247,13 @@ class ImportDialog : DialogFragment() {
             LIME.IM_HS,
             imConfigFullNameList
         )
+        setupImportDialogButton(
+            dialogView!!,
+            R.id.btnImportTricode,
+            LIME.DB_TABLE_TRICODE,
+            LIME.IM_TRICODE,
+            imConfigFullNameList
+        )
 
         // Setup related table button
         if (importMode == IMPORT_MODE_TEXT && importText != null && importText!!.length > 1) {

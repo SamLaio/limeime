@@ -51,33 +51,8 @@ class LIME {
         get() = Environment.getDataDirectory().toString() + "/data/" + PACKAGE_NAME
 
 
-    // Jeremy '25/12/20 Open Foundry service is closed.
-    //public static final String DATABASE_OPENFOUNDRY_URL_BASED = "https://www.openfoundry.org/websvn/filedetails.php?repname=limeime&path=%2F";
-    const val DATABASE_CLOUD_URL_BASED: String =
-        "https://github.com/SamLaio/limeime/raw/master/Database/"
-
-    // Database Source File Names
-    const val DATABASE_SOURCE_DAYI: String = "dayi.cin"
-    const val DATABASE_SOURCE_PHONETIC: String = "phonetic.lime"
-    const val DATABASE_SOURCE_PHONETIC_CNS: String = "bopomofo.cin"
-    const val DATABASE_SOURCE_PHONETICADV: String = "phonetic_adv_CJK.lime"
-    const val DATABASE_SOURCE_CJ: String = "cj.lime"
-    const val DATABASE_SOURCE_CJ_CNS: String = "cangjie.cin"
-    const val DATABASE_SOURCE_CJ5: String = "cj5.lime"
-    const val DATABASE_SOURCE_ECJ: String = "ecj.lime"
-    const val DATABASE_SOURCE_SCJ: String = "scj.lime"
-    const val DATABASE_SOURCE_ARRAY: String = "array.lime"
-    const val DATABASE_SOURCE_ARRAY10: String = "array10.lime"
-    const val DATABASE_SOURCE_WB: String = "stroke5.cin"
-    const val DATABASE_SOURCE_EZ: String = "ez.lime"
-    const val DATABASE_SOURCE_PINYIN_BIG5: String = "pinyinbig5.cin"
-    const val DATABASE_SOURCE_PINYIN_GB: String = "pinyin.cin"
-    const val DATABASE_SOURCE_PINYIN_LIME: String = "pinyin_CJK.cin"
-    const val DATABASE_SOURCE_CJ_LIME: String = "cj_CJK.lime"
-    const val DATABASE_SOURCE_ECJ_LIME: String = "ecj_CJK.lime"
-    const val DATABASE_SOURCE_PHONETIC_LIME: String = "phonetic_CJK.lime"
-    const val DATABASE_SOURCE_FILENAME: String = "lime.zip"
-    const val DATABASE_SOURCE_FILENAME_EMPTY: String = "empty.zip"
+    const val DATABASE_REPOSITORY = "https://github.com/SamLaio/limeime-database"
+    const val DATABASE_CLOUD_URL_BASED = "$DATABASE_REPOSITORY/releases/latest/download/"
 
     // Database Cloud URLs
 	@JvmField
@@ -98,7 +73,7 @@ class LIME {
     @JvmField
 	val DATABASE_CLOUD_IM_PHONETIC_BIG5: String = DATABASE_CLOUD_URL_BASED + "phoneticbig5.zip"
     @JvmField
-	val DATABASE_CLOUD_IM_PHONETIC: String = DATABASE_CLOUD_URL_BASED + "phonetic.zip"
+	val DATABASE_CLOUD_IM_PHONETIC: String = DATABASE_CLOUD_URL_BASED + "phonetic.limedb"
     const val DATABASE_CLOUD_IM_PHONETIC_KEYBOARD: String = "phonetic"
     @JvmField
 	val DATABASE_CLOUD_IM_EZ: String = DATABASE_CLOUD_URL_BASED + "ez.limedb"
@@ -111,31 +86,27 @@ class LIME {
     const val DATABASE_CLOUD_IM_ECJ_KEYBOARD: String = "cj"
     @JvmField
 	val DATABASE_CLOUD_IM_DAYI: String = DATABASE_CLOUD_URL_BASED + "dayi.zip"
-    @JvmField
-    val DATABASE_CLOUD_IM_DAYIUNI_BIG5: String = DATABASE_CLOUD_URL_BASED + "dayiunibig5.zip"
-    @JvmField
+	@JvmField
 	val DATABASE_CLOUD_IM_DAYIUNI: String = DATABASE_CLOUD_URL_BASED + "dayiuni.zip"
-    @JvmField
-    val DATABASE_CLOUD_IM_DAYIUNIP_BIG5: String = DATABASE_CLOUD_URL_BASED + "dayiunipbig5.zip"
-    @JvmField
+	@JvmField
 	val DATABASE_CLOUD_IM_DAYIUNIP: String = DATABASE_CLOUD_URL_BASED + "dayiunip.zip"
     const val DATABASE_CLOUD_IM_DAYI_KEYBOARD: String = "dayisym"
     @JvmField
-	val DATABASE_CLOUD_IM_CJHK: String = DATABASE_CLOUD_URL_BASED + "cjhk.zip"
+	val DATABASE_CLOUD_IM_CJHK: String = DATABASE_CLOUD_URL_BASED + "cjhk.limedb"
     const val DATABASE_CLOUD_IM_CJHK_KEYBOARD: String = "cj"
     @JvmField
-	val DATABASE_CLOUD_IM_SCJ: String = DATABASE_CLOUD_URL_BASED + "scj.zip"
+	val DATABASE_CLOUD_IM_SCJ: String = DATABASE_CLOUD_URL_BASED + "scj.limedb"
     const val DATABASE_CLOUD_IM_SCJ_KEYBOARD: String = "limenum"
     @JvmField
-	val DATABASE_CLOUD_IM_CJ5: String = DATABASE_CLOUD_URL_BASED + "cj5.zip"
+	val DATABASE_CLOUD_IM_CJ5: String = DATABASE_CLOUD_URL_BASED + "cj5.limedb"
     const val DATABASE_CLOUD_IM_CJ5_KEYBOARD: String = "cj"
     @JvmField
 	val DATABASE_CLOUD_IM_CJ4: String = DATABASE_CLOUD_URL_BASED + "hahacj.limedb"
     const val DATABASE_CLOUD_IM_CJ4_KEYBOARD: String = "cj"
     @JvmField
-	val DATABASE_CLOUD_IM_CJ_BIG5: String = DATABASE_CLOUD_URL_BASED + "cjbig5.zip"
+	val DATABASE_CLOUD_IM_CJ_BIG5: String = DATABASE_CLOUD_URL_BASED + "cjbig5.limedb"
     @JvmField
-	val DATABASE_CLOUD_IM_CJ: String = DATABASE_CLOUD_URL_BASED + "cj.zip"
+	val DATABASE_CLOUD_IM_CJ: String = DATABASE_CLOUD_URL_BASED + "cj.limedb"
     const val DATABASE_CLOUD_IM_CJ_KEYBOARD: String = "cj"
     @JvmField
 	val DATABASE_CLOUD_IM_ARRAY10: String = DATABASE_CLOUD_URL_BASED + "array10.limedb"
@@ -152,6 +123,9 @@ class LIME {
     @JvmField
 	val DATABASE_CLOUD_IM_HS_V3: String = DATABASE_CLOUD_URL_BASED + "hs3.zip"
     const val DATABASE_CLOUD_IM_HS_KEYBOARD: String = "hs"
+    @JvmField
+	val DATABASE_CLOUD_IM_TRICODE: String = DATABASE_CLOUD_URL_BASED + "tricode.limedb"
+    const val DATABASE_CLOUD_IM_TRICODE_KEYBOARD: String = "limenumsym2"
 
     // Database Tables
     const val DB_TABLE_IMTABLE2: String = "imtable2"
@@ -176,6 +150,7 @@ class LIME {
     const val DB_TABLE_PHONETIC: String = "phonetic"
     const val DB_TABLE_PINYIN: String = "pinyin"
     const val DB_TABLE_SCJ: String = "scj"
+    const val DB_TABLE_TRICODE: String = "tricode"
     const val DB_TABLE_WB: String = "wb"
 
     // Input Method Types
@@ -219,6 +194,7 @@ class LIME {
     const val IM_PINYIN: String = "pinyin"
     const val IM_PINYINGB: String = "pinyingb"
     const val IM_SCJ: String = "scj"
+    const val IM_TRICODE: String = "tricode"
     const val IM_WB: String = "wb"
 
     // Database Columns
@@ -365,28 +341,24 @@ class LIME {
 	val KEYCODE_EMOJI_CATEGORY_FLAGS: Int = -212
 
     // ========== Input Method Arrays (for buildActivatedIMList) ==========
-    // These arrays correspond to the order used in IM activation state
-    // Index 0=custom, 1=cj, 2=scj, 3=cj5, 4=ecj, 5=dayi, 6=phonetic, 7=ez, 8=array, 9=array10, 10=wb, 11=hs, 12=pinyin, 13=cj4
-    /** Input method internal codes (matches keyboard_codes in strings_settings.xml)  */
+    // 舊版啟用設定以索引儲存輸入法，新增時須依序附加至三個陣列尾端。
 	@JvmField
 	val IM_CODES: Array<String?> = arrayOf<String?>(
         "custom", "cj", "scj", "cj5", "ecj", "dayi", "phonetic", "ez",
-        "array", "array10", "wb", "hs", "pinyin", "cj4"
+        "array", "array10", "wb", "hs", "pinyin", "cj4", IM_TRICODE
     )
 
-    /** Input method full names in Traditional Chinese (matches keyboard in strings_settings.xml)  */
 	@JvmField
 	val IM_FULL_NAMES: Array<String?> = arrayOf<String?>(
         "自建輸入法", "倉頡輸入法", "快倉輸入法", "倉頡五代輸入法", "速成輸入法",
         "大易輸入法", "注音輸入法", "輕鬆輸入法", "行列輸入法", "行列10輸入法",
-        "筆順五碼輸入法", "華象直覺輸入法", "拼音輸入法", "四碼倉頡輸入法"
+        "筆順五碼輸入法", "華象直覺輸入法", "拼音輸入法", "四碼倉頡輸入法", "三碼輸入法"
     )
 
-    /** Input method short names in Traditional Chinese (matches keyboardShortname in strings_settings.xml)  */
 	@JvmField
 	val IM_SHORT_NAMES: Array<String?> = arrayOf<String?>(
         "自建", "倉頡", "快倉", "倉頡五代", "速成", "大易", "注音", "輕鬆",
-        "行列", "行列10", "筆順五碼", "華象直覺", "拼音", "四碼倉頡"
+        "行列", "行列10", "筆順五碼", "華象直覺", "拼音", "四碼倉頡", "三碼"
     )
 
     // Global Utility Methods

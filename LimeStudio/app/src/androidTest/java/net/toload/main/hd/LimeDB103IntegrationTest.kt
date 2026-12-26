@@ -58,10 +58,10 @@ open class LimeDB103IntegrationTest {
         }
     }
     @Test
-    fun freshInstallCopies103SeedAndRefreshesEmojiData() {
+    fun freshInstallCopies105SeedAndRefreshesEmojiData() {
         var db: LimeDB = LimeDB(appContext)
         db.close()
-        assertEquals(104, queryUserVersion())
+        assertEquals(105, queryUserVersion())
         assertTrue("bundled lime.db must keep core IM rows", (queryInt("SELECT COUNT(*) FROM im WHERE title = ?", "name") > 0))
         assertCj4SchemaExists()
         assertEmojiSchemaExists()
@@ -72,7 +72,7 @@ open class LimeDB103IntegrationTest {
         replaceAppDatabaseWith(createSeedVariant("lime_102_no_emoji.db", 102, true, false))
         var db: LimeDB = LimeDB(appContext)
         db.close()
-        assertEquals(104, queryUserVersion())
+        assertEquals(105, queryUserVersion())
         assertCj4SchemaExists()
         assertEmojiSchemaExists()
         assertEmojiDataLoaded()
@@ -82,7 +82,7 @@ open class LimeDB103IntegrationTest {
         replaceAppDatabaseWith(createSeedVariant("lime_103_no_emoji.db", 103, true, false))
         var db: LimeDB = LimeDB(appContext)
         db.close()
-        assertEquals(104, queryUserVersion())
+        assertEquals(105, queryUserVersion())
         assertCj4SchemaExists()
         assertEmojiSchemaExists()
         assertEmojiDataLoaded()
@@ -127,7 +127,7 @@ open class LimeDB103IntegrationTest {
         var restoreZip: File = File(appContext.getCacheDir(), "lime_restore_102_no_emoji.zip")
         createDatabaseRestoreZip(oldDb, restoreZip)
         DBServer.getInstance(appContext)!!.restoreDatabase(restoreZip.getPath())
-        assertEquals(104, queryUserVersion())
+        assertEquals(105, queryUserVersion())
         assertCj4SchemaExists()
         assertEmojiSchemaExists()
         assertEmojiDataLoaded()
@@ -138,7 +138,7 @@ open class LimeDB103IntegrationTest {
         var restoreZip: File = File(appContext.getCacheDir(), "lime_restore_101_no_emoji.zip")
         createDatabaseRestoreZip(oldDb, restoreZip)
         DBServer.getInstance(appContext)!!.restoreDatabase(restoreZip.getPath())
-        assertEquals(104, queryUserVersion())
+        assertEquals(105, queryUserVersion())
         assertCj4SchemaExists()
         assertEmojiSchemaExists()
         assertEmojiDataLoaded()
@@ -149,7 +149,7 @@ open class LimeDB103IntegrationTest {
         var restoreZip: File = File(appContext.getCacheDir(), "lime_restore_102_stale_emoji_fts.zip")
         createDatabaseRestoreZip(oldDb, restoreZip)
         DBServer.getInstance(appContext)!!.restoreDatabase(restoreZip.getPath())
-        assertEquals(104, queryUserVersion())
+        assertEquals(105, queryUserVersion())
         assertCj4SchemaExists()
         assertEmojiSchemaExists()
         assertEmojiDataLoaded()
@@ -163,18 +163,18 @@ open class LimeDB103IntegrationTest {
         createDatabaseRestoreZip(oldDb, restoreZip, LIME.DATABASE_NAME)
         DBServer.getInstance(appContext)!!.restoreDatabase(restoreZip.getPath())
         assertTrue("restored DB should exist in Android databases folder", appDb.exists())
-        assertEquals(104, queryUserVersion())
+        assertEquals(105, queryUserVersion())
         assertCj4SchemaExists()
         assertEmojiSchemaExists()
         assertEmojiDataLoaded()
     }
     @Test
-    fun factoryResetRestores103SeedAndEmojiData() {
+    fun factoryResetRestores105SeedAndEmojiData() {
         replaceAppDatabaseWith(createSeedVariant("lime_factory_103_no_emoji.db", 103, true, false))
         var db: LimeDB = LimeDB(appContext)
         db.restoredToDefault()
         db.close()
-        assertEquals(104, queryUserVersion())
+        assertEquals(105, queryUserVersion())
         assertTrue("factory reset must restore core IM rows", (queryInt("SELECT COUNT(*) FROM im WHERE title = ?", "name") > 0))
         assertCj4SchemaExists()
         assertEmojiSchemaExists()
@@ -212,7 +212,7 @@ open class LimeDB103IntegrationTest {
         var db: SQLiteDatabase = SQLiteDatabase.openDatabase(dbFile.getPath(), null, SQLiteDatabase.OPEN_READWRITE)
         try {
             if (dropEmojiSchema) {
-                dropEmojiFtsSchemaRowsForFixture(db)
+                db.execSQL("DROP TABLE IF EXISTS emoji_fts")
                 db.execSQL("DROP TABLE IF EXISTS emoji_user")
                 db.execSQL("DROP TABLE IF EXISTS emoji_data")
                 db.execSQL("DELETE FROM im WHERE code = ?", arrayOf("emoji"))
@@ -227,29 +227,13 @@ open class LimeDB103IntegrationTest {
         return dbFile
     }
     private fun createLegacyDbWithStaleEmojiFtsSchema(name: String, userVersion: Int): File {
-        var dbFile: File = File(appContext.getFilesDir(), name)
-        if (dbFile.exists()) {
-            dbFile.delete()
+        // 保留真實備份的必要資料表，只模擬舊版的全文檢索結構。
+        val file = createSeedVariant(name, userVersion, true, false)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("CREATE TABLE emoji_fts_idx(segid INTEGER, term BLOB, pgno INTEGER, PRIMARY KEY(segid,term)) WITHOUT ROWID")
+            insertStaleEmojiFtsSchema(it)
         }
-        var db: SQLiteDatabase = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
-        try {
-            db.execSQL(((("CREATE TABLE im (" + "_id INTEGER PRIMARY KEY AUTOINCREMENT, ") + "code TEXT, title TEXT, desc TEXT, keyboard TEXT, disable TEXT, ") + "selkey TEXT, endkey TEXT, spacestyle TEXT)"))
-            db.execSQL(((((("CREATE TABLE keyboard (" + "_id INTEGER PRIMARY KEY AUTOINCREMENT, ") + "code TEXT, name TEXT, desc TEXT, type TEXT, image TEXT, ") + "imkb TEXT, imshiftkb TEXT, engkb TEXT, engshiftkb TEXT, ") + "symbolkb TEXT, symbolshiftkb TEXT, defaultkb TEXT, defaultshiftkb TEXT, ") + "extendedkb TEXT, extendedshiftkb TEXT, disable TEXT)"))
-            db.execSQL(((("INSERT INTO keyboard " + "(code, name, desc, type, image, imkb, imshiftkb, engkb, engshiftkb, ") + "symbolkb, symbolshiftkb, defaultkb, defaultshiftkb, extendedkb, extendedshiftkb, disable) ") + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"), arrayOf(LIME.DB_TABLE_CJ, "倉頡", "倉頡建盤", "phone", "cj_keyboard_preview", "lime_cj", "lime_cj_shift", "lime_abc", "lime_abc_shift", "symbols", "symbols_shift", "lime", "lime_shift", "lime", "lime_shift", ""))
-            insertStaleEmojiFtsSchema(db)
-            db.setVersion(userVersion)
-        } finally {
-            db.close()
-        }
-        return dbFile
-    }
-    private fun dropEmojiFtsSchemaRowsForFixture(db: SQLiteDatabase) {
-        db.execSQL("PRAGMA writable_schema=ON")
-        try {
-            db.delete("sqlite_master", "name = ? OR tbl_name = ? OR name LIKE ?", arrayOf("emoji_fts", "emoji_fts", "emoji_fts_%"))
-        } finally {
-            db.execSQL("PRAGMA writable_schema=OFF")
-        }
+        return file
     }
     private fun insertStaleEmojiFtsSchema(db: SQLiteDatabase) {
         db.execSQL("PRAGMA writable_schema=ON")
@@ -379,7 +363,7 @@ open class LimeDB103IntegrationTest {
     fun freshInstallImportsScoredDictionaryFromPayload() {
         var db: LimeDB = LimeDB(appContext)
         db.close()
-        assertEquals(104, queryUserVersion())
+        assertEquals(105, queryUserVersion())
         assertEquals("dictionary must be a plain (non-fts) table", 0, queryInt(("SELECT COUNT(*) FROM sqlite_master WHERE name='dictionary' " + "AND sql LIKE '%USING fts%'")))
         assertTrue("scored dictionary must have basescore + score columns", (dictionaryHasColumn("basescore") && dictionaryHasColumn("score")))
         assertTrue("dictionary rows imported from payload", (queryInt("SELECT COUNT(*) FROM dictionary") > 0))
@@ -409,6 +393,20 @@ open class LimeDB103IntegrationTest {
         assertEquals("no duplicate im dictionary version row", imRowsAfterFirst, queryInt("SELECT COUNT(*) FROM im WHERE code='dictionary' AND title='version'"))
         assertEquals(1, imRowsAfterFirst)
     }
+    @Test
+    fun dictionaryRefreshPreservesLearnedScores() {
+        LimeDB(appContext).close()
+        val word = queryString("SELECT word FROM dictionary WHERE basescore > 0 LIMIT 1")
+        val base = queryInt("SELECT basescore FROM dictionary WHERE word=?", word)
+        SQLiteDatabase.openDatabase(appDb.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE dictionary SET basescore=0, score=73 WHERE word=?", arrayOf(word))
+            it.execSQL("DELETE FROM im WHERE code='dictionary' AND title='version'")
+        }
+        LimeDB(appContext).close()
+        assertEquals(base, queryInt("SELECT basescore FROM dictionary WHERE word=?", word))
+        assertEquals(73, queryInt("SELECT score FROM dictionary WHERE word=?", word))
+    }
+
     @Test
     fun recordEnglishUsageIncrementsScore() {
         var db: LimeDB = LimeDB(appContext)

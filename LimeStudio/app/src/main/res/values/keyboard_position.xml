@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="keyboard_position">單手與分離鍵盤</string>
+    <string name="numpad_anchor">數字鍵盤位置</string>
+    <string-array name="keyboard_position_options">
+        <item>全寬</item>
+        <item>分離鍵盤</item>
+        <item>僅橫向分離</item>
+        <item>直向單手（靠左）</item>
+        <item>直向單手（靠右）</item>
+    </string-array>
+    <string-array name="keyboard_position_values">
+        <item>0</item>
+        <item>1</item>
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+    </string-array>
+    <string-array name="numpad_anchor_options">
+        <item>預設</item>
+        <item>靠左</item>
+        <item>置中</item>
+        <item>靠右</item>
+    </string-array>
+    <string-array name="numpad_anchor_values">
+        <item>0</item>
+        <item>1</item>
+        <item>3</item>
+        <item>2</item>
+    </string-array>
+</resources>

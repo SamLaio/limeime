@@ -48,6 +48,7 @@ import java.util.ArrayList
 import java.util.StringTokenizer
 import net.toload.main.hd.LIMEKeyboardSwitcher
 import net.toload.main.hd.global.LIME
+import net.toload.main.hd.global.LIMEPreferenceManager
 import net.toload.main.hd.R
 import org.xmlpull.v1.XmlPullParserException
 
@@ -156,6 +157,16 @@ open class LIMEBaseKeyboard(
      * Width of the screen available to fit the keyboard
      */
     private val mDisplayWidth: Int
+
+    var layoutParsed = false
+        private set
+    val isNumpad = when (xmlLayoutResId) {
+        R.xml.phone_number_keepass -> true
+        R.xml.phone_number, R.xml.phone_simple, R.xml.phone, R.xml.phone_shift -> true
+        else -> false
+    }
+    internal val placement: KeyboardPlacement
+    private var marginKeys = IntArray(0)
 
     /**
      * Height of the screen
@@ -942,6 +953,9 @@ open class LIMEBaseKeyboard(
      * point is out of range, then an array of size zero is returned.
      */
     fun getNearestKeys(x: Int, y: Int): IntArray? {
+        if (placement != KeyboardPlacement.FULL && x in 0 until mDisplayWidth && y in 0 until height &&
+            (x < placement.left || x >= mDisplayWidth - placement.right)
+        ) return marginKeys
         if (mGridNeighbors == null) computeNearestNeighbors()
         if (x >= 0 && x < this.minWidth && y >= 0 && y < this.height) {
             val index: Int = (y / mCellHeight) * GRID_WIDTH + (x / mCellWidth)
@@ -1020,12 +1034,18 @@ open class LIMEBaseKeyboard(
         //Jeremy '12,5,26 reserve  columns in the middle for arrow keys in landscape mode.
         //Jeremy '12,5,27 read splitkeyboard setting from preference. 
         //Jeremy '12,6,19  add orientation consideration on split keyboard
-        mSplitKeyboard = (mLandScape && mShowArrowKeys != 0)
+        mSplitKeyboard = !isNumpad && ((mLandScape && mShowArrowKeys != 0)
                 || (mLandScape && splitKeyboard == SPLIT_KEYBOARD_LANDSCAPD_ONLY)
-                || splitKeyboard == SPLIT_KEYBOARD_ALWAYS
+                || splitKeyboard == SPLIT_KEYBOARD_ALWAYS)
+
+        placement = KeyboardPlacement.resolve(
+            mDisplayWidth, mLandScape, splitKeyboard,
+            if (isNumpad) LIMEPreferenceManager(context).numpadAnchor else 0, dm.xdpi
+        )
 
         try {
             context.resources.getXml(xmlLayoutResId).use { loadKeyboard(context, it) }
+            if (layoutParsed && placement != KeyboardPlacement.FULL) applyPlacement()
         } catch (e: Resources.NotFoundException) {
             Log.e(TAG, "無法開啟鍵盤版面 $xmlLayoutResId", e)
         }
@@ -1131,8 +1151,29 @@ open class LIMEBaseKeyboard(
     }
 
 
-    var layoutParsed = false
-        private set
+    private fun applyPlacement() {
+        val gap = placement.left + placement.right
+        val scale = (mDisplayWidth - gap).toFloat() / mDisplayWidth
+        // 同時縮放左右端點，避免相鄰按鍵因四捨五入而重疊。
+        for (key in keys) {
+            val left = Math.round(key.x * scale)
+            key.width = (Math.round((key.x + key.width) * scale) - left).coerceAtLeast(1)
+            key.x = placement.left + left
+            key.gap = Math.round(key.gap * scale)
+        }
+        minWidth = mDisplayWidth
+        if (placement.showRestore) {
+            marginKeys = intArrayOf(keys.size)
+            keys.add(Key(Row(this)).apply {
+                x = if (placement.left > 0) 0 else mDisplayWidth - gap
+                width = gap
+                height = this@LIMEBaseKeyboard.height
+                modifier = true
+                codes = intArrayOf(KEYCODE_RESTORE_WIDTH)
+                icon = if (placement.left > 0) mDrawableArrowLeft else mDrawableArrowRight
+            })
+        }
+    }
 
     private fun loadKeyboard(context: Context, parser: XmlResourceParser) {
         var inKey = false
@@ -1444,6 +1485,7 @@ open class LIMEBaseKeyboard(
         const val SPLIT_KEYBOARD_NEVER: Int = 0
         const val SPLIT_KEYBOARD_ALWAYS: Int = 1
         const val SPLIT_KEYBOARD_LANDSCAPD_ONLY: Int = 2
+        const val KEYCODE_RESTORE_WIDTH = -16
 
         /**
          * Drawable for arrow keys

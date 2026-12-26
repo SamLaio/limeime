@@ -48,6 +48,7 @@ internal object LimeDatabaseFile {
                     helper.onUpgrade(db, db.version, LimeDB.DATABASE_VERSION)
                     db.version = LimeDB.DATABASE_VERSION
                 }
+                LimeDB.prepareEmojiRestore(db)
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()

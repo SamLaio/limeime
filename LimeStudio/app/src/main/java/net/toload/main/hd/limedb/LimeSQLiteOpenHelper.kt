@@ -223,6 +223,7 @@ abstract class LimeSQLiteOpenHelper(context: Context, name: String?, version: In
         check(!mIsInitializing) { "Closed during initialization" }
 
         if (mDatabase != null && mDatabase!!.isOpen()) {
+            RelatedUpdate.stop()
             mDatabase!!.close()
             mDatabase = null
         }

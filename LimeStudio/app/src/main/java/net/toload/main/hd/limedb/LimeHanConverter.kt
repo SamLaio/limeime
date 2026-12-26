@@ -28,6 +28,8 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
+import net.toload.main.hd.R
+import java.io.File
 
 /**
  * Helper for Han character conversion and base-frequency lookup.
@@ -172,6 +174,18 @@ class LimeHanConverter(context: Context?) :
     }
 
     companion object {
+        internal fun refresh(context: Context, live: File) {
+            val copy = File.createTempFile("lime-han", ".db", live.parentFile)
+            try {
+                context.resources.openRawResource(R.raw.hanconvertv2).use { input ->
+                    copy.outputStream().use { input.copyTo(it) }
+                }
+                LimeDatabaseFile.replace(copy, live)
+            } finally {
+                copy.delete()
+            }
+        }
+
         private const val DEBUG = false
         private const val TAG = "LimeHanConverter"
 
