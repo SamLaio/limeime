@@ -24,6 +24,11 @@
 
 <resources>
 
+    <!-- 保留原瀏覽器的編輯器，畫面仍沿用 AppTheme 的不透明背景。 -->
+    <style name="AppTheme.KeepassIme" parent="AppTheme">
+        <item name="android:windowIsTranslucent">true</item>
+    </style>
+
     <style name="LIMEKeyboard">
         <item name="spaceKeyVerticalCorrection">@dimen/spacebar_vertical_correction</item>
         <item name="spaceKeyIcon">@drawable/sym_keyboard_space_light</item>

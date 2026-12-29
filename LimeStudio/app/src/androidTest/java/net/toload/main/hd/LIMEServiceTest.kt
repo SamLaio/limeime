@@ -4618,9 +4618,13 @@ open class LIMEServiceTest {
         var editor = fieldInfo(-1)
         var connection: InputConnection? = mock(InputConnection::class.java)
         val messages = mutableListOf<String>()
+        var hidden = false
+        var showRequests = 0
+        override fun requestKeepassKeyboard() { showRequests++ }
+        override fun getCurrentInputStarted() = true
         override fun getCurrentInputConnection() = connection
         override fun getCurrentInputEditorInfo() = editor
-        override fun isInputViewShown() = editor.packageName == "test.form"
+        override fun isInputViewShown() = !hidden && editor.packageName == "test.form"
         override fun showLimeToast(text: CharSequence?) {
             messages.add(text.toString())
         }
@@ -4635,6 +4639,11 @@ open class LIMEServiceTest {
             editor = info
             onStartInput(info, restart)
             onStartInputView(info, restart)
+            drawPanel()
+        }
+
+        fun drawPanel() {
+            getPrivateField<View?>(this, "mKeepassPanel")?.viewTreeObserver?.dispatchOnPreDraw()
         }
 
         fun result(selected: Boolean) {
@@ -4647,6 +4656,7 @@ open class LIMEServiceTest {
                 .putExtra(LimeKeepassImeSelectActivity.extraNotes, "測試")
                 .putStringArrayListExtra(LimeKeepassImeSelectActivity.extraImeFieldLabels, arrayListOf("測試卡號"))
                 .putStringArrayListExtra(LimeKeepassImeSelectActivity.extraImeFieldValues, arrayListOf("0000")))
+            drawPanel()
         }
 
         val launches = mutableListOf<String?>()
@@ -4731,6 +4741,10 @@ open class LIMEServiceTest {
             assertTrue(activity.name, info.taskAffinity.isNullOrEmpty())
             assertFalse(activity.name, info.exported)
             assertTrue(activity.name, info.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS != 0)
+            val theme = context.resources.newTheme().apply { applyStyle(info.themeResource, true) }
+            val translucent = android.util.TypedValue()
+            assertTrue(activity.name, theme.resolveAttribute(android.R.attr.windowIsTranslucent, translucent, true) &&
+                translucent.data != 0)
         }
     }
 
@@ -4825,6 +4839,87 @@ open class LIMEServiceTest {
 
     @Test
     fun anonymousReturnBeforeResultShowsFields() = checkAnonymousReturn(resultFirst = false)
+
+    @Test
+    fun keepassHiddenReturnRequestsKeyboardBeforeOrAfterResult() = withSelectionService {
+        val original = fieldInfo(-1)
+        for (resultFirst in listOf(true, false)) {
+            openSelector(original)
+            hidden = true
+            showRequests = 0
+            if (resultFirst) result(true)
+            assertEquals(0, showRequests)
+            onFinishInput()
+            start(fieldInfo(0).apply { inputType = EditorInfo.TYPE_NULL })
+            assertEquals(0, showRequests)
+            editor = original
+            onStartInput(original, false)
+            if (!resultFirst) result(true)
+            assertEquals(1, showRequests)
+            assertNull(getPrivateField<View?>(this, "mKeepassPanel"))
+            onWindowHidden()
+            hidden = false
+            onStartInputView(original, false)
+            drawPanel()
+            assertNotNull(passwordButton())
+            onWindowHidden()
+            assertCleared()
+        }
+        verify(connection!!, never()).commitText(any(CharSequence::class.java), anyInt())
+        verify(connection!!, never()).sendKeyEvent(any(KeyEvent::class.java))
+    }
+
+    @Test
+    fun keepassWaitsForConnectionAndSurvivesOldWindowHidingBeforeDraw() = withSelectionService {
+        val original = fieldInfo(7)
+        openSelector(original)
+        result(true)
+        onFinishInput()
+        connection = null
+        start(original)
+        assertTrue(getPrivateField<Boolean>(this, "mKeepassSelectionReady"))
+        assertNull(getPrivateField<View?>(this, "mKeepassPanel"))
+        val retry = getPrivateField<Runnable>(this, "mKeepassRetry")
+        connection = mock(InputConnection::class.java)
+        retry.run()
+        val stale = passwordButton()
+        hidden = true
+        onWindowHidden()
+        assertNull(getPrivateField<View?>(this, "mKeepassPanel"))
+        retry.run()
+        assertEquals(1, showRequests)
+        hidden = false
+        start(original)
+        stale.performClick()
+        assertNotNull(passwordButton())
+        verify(connection!!, never()).commitText(any(CharSequence::class.java), anyInt())
+        onWindowHidden()
+        retry.run()
+        assertCleared()
+        assertEquals(1, showRequests)
+    }
+
+    @Test
+    fun keepassRetryRejectsAnotherFieldOrAppBeforeFirstDraw() = withSelectionService {
+        for (other in listOf(fieldInfo(8), fieldInfo(7, "test.other"))) {
+            val original = fieldInfo(7)
+            openSelector(original)
+            result(true)
+            onFinishInput()
+            editor = original
+            onStartInput(original, false)
+            onStartInputView(original, false)
+            val stale = passwordButton()
+            editor = other
+            drawPanel()
+            assertNull(getPrivateField<View?>(this, "mKeepassPanel"))
+            getPrivateField<Runnable>(this, "mKeepassRetry").run()
+            stale.performClick()
+            assertCleared()
+        }
+        assertEquals(0, showRequests)
+        verify(connection!!, never()).commitText(any(CharSequence::class.java), anyInt())
+    }
 
     @Test
     fun anonymousRotationRejectsOldButtons() = withSelectionService {

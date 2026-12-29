@@ -84,6 +84,7 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.os.ConfigurationCompat
+import androidx.core.view.OneShotPreDrawListener
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -260,6 +261,11 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     private var mKeepassSelectionReady = false
     private val mKeepassAutoLockHandler = Handler(Looper.getMainLooper())
     private val mKeepassFinishInput = Runnable { clearKeepassSelection() }
+    private val mKeepassRetry = Runnable {
+        if (currentInputStarted && mKeepassSelectionReady && mKeepassTarget?.session == null && mKeepassPanel == null) {
+            syncKeepassPanel(currentInputEditorInfo, retry = false)
+        }
+    }
     private val mKeepassAutoLockRunnable = Runnable {
         if (KeepassAutofillLock.isUnlocked(this)) {
             scheduleKeepassAutoLock()
@@ -610,6 +616,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         if (!mIsVoiceInputActive) {
             unregisterVoiceInputReceiver()
         }
+        mKeepassAutoLockHandler.removeCallbacks(mKeepassRetry)
         if (mKeepassPanel != null) restoreNormalKeyboardView()
         // 換欄時系統可能先結束舊連線，再啟動下一個欄位。
         if (mKeepassTarget?.session != null) {
@@ -726,6 +733,10 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         if (mKeepassTarget?.session != null) {
             clearKeepassSelection()
             restoreNormalKeyboardView()
+        } else if (mKeepassPanel != null) {
+            // 選取畫面的舊視窗可能在原欄位啟動後才收起。
+            restoreNormalKeyboardView()
+            mKeepassAutoLockHandler.post(mKeepassRetry)
         }
         super.onWindowHidden()
     }
@@ -747,13 +758,19 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         // 指紋提示會短暫取得焦點，選取前由 syncKeepassPanel 核對輸入畫面。
         mKeepassTarget?.let { target ->
             if (target.session != null) {
-                if (target.app != attribute.packageName) {
+                val ic = currentInputConnection
+                if (target.app != attribute.packageName || ic == null) {
                     clearKeepassSelection()
                 } else {
-                    mKeepassTarget = KeepassTarget(attribute).apply { session = currentInputConnection }
+                    mKeepassTarget = KeepassTarget(attribute).apply { session = ic }
                 }
-            } else if (mKeepassSelectionReady && attribute.packageName != packageName && !target.matches(attribute)) {
-                clearKeepassSelection()
+            } else if (mKeepassSelectionReady) {
+                if (isInputViewShown && target.matches(attribute)) {
+                    // 普通情況由緊接著的 onStartInputView 接手並取消這次補試。
+                    mKeepassAutoLockHandler.post(mKeepassRetry)
+                } else {
+                    syncKeepassPanel(attribute)
+                }
             }
         }
         if (!keepsComposing(attribute, restarting)) startField(attribute, restarting)
@@ -4116,11 +4133,21 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         }
     }
 
-    private fun syncKeepassPanel(editor: EditorInfo?) {
+    protected open fun requestKeepassKeyboard() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            requestShowSelf(0)
+        } else {
+            val token = window?.window?.attributes?.token ?: return
+            @Suppress("DEPRECATION")
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInputFromInputMethod(token, 0)
+        }
+    }
+
+    private fun syncKeepassPanel(editor: EditorInfo?, retry: Boolean = true) {
         val target = mKeepassTarget ?: return
-        // 指紋提示也可能啟動沒有文字輸入的暫時編輯器。
-        if (!mKeepassSelectionReady && target.session == null && editor?.inputType == EditorInfo.TYPE_NULL) return
-        // 選取結果可能早於原欄位恢復焦點，等待輸入法再次啟動。
+        // 指紋提示與瀏覽器恢復焦點時可能先送出暫時編輯器。
+        if (target.session == null && editor?.inputType == EditorInfo.TYPE_NULL &&
+            (!mKeepassSelectionReady || editor.packageName == target.app || editor.packageName.isNullOrBlank())) return
         val matches = target.matches(editor)
         if (!matches && target.session == null && (editor == null || editor.packageName == packageName)) return
         if (!matches || !isKeepassImeEnabled()) {
@@ -4134,14 +4161,35 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             return
         }
         val ic = currentInputConnection
+        if (target.session == null && (ic == null || !isInputViewShown)) {
+            // 只補試一次，若系統未開啟鍵盤，仍可點回原欄位。
+            if (retry) {
+                mKeepassAutoLockHandler.removeCallbacks(mKeepassRetry)
+                mKeepassAutoLockHandler.postDelayed(mKeepassRetry, 150L)
+            }
+            if (ic != null && target.matches(currentInputEditorInfo)) requestKeepassKeyboard()
+            return
+        }
         if (ic == null || (target.session != null && target.session !== ic)) {
             clearKeepassSelection()
             restoreNormalKeyboardView()
             return
         }
-        mKeepassAutoLockHandler.removeCallbacks(mKeepassFinishInput)
-        target.session = ic
+        mKeepassAutoLockHandler.removeCallbacks(mKeepassRetry)
         showKeepassFieldPanel()
+        val panel = mKeepassPanel ?: return
+        mKeepassAutoLockHandler.removeCallbacks(mKeepassFinishInput)
+        // 首次面板尚未畫出前，舊視窗收起不等於使用者已收起 KeePass 鍵盤。
+        if (target.session == null) OneShotPreDrawListener.add(panel) {
+            if (panel !== mKeepassPanel || target !== mKeepassTarget) return@add
+            if (target.matches(currentInputEditorInfo) && ic === currentInputConnection &&
+                isKeepassImeEnabled() && KeepassAutofillLock.isUnlocked(this)) {
+                target.session = ic
+            } else {
+                restoreNormalKeyboardView()
+                mKeepassAutoLockHandler.post(mKeepassRetry)
+            }
+        }
     }
 
     private fun showKeepassFieldPanel() {
@@ -4430,6 +4478,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     }
 
     private fun clearKeepassSelection() {
+        mKeepassAutoLockHandler.removeCallbacks(mKeepassRetry)
         mKeepassAutoLockHandler.removeCallbacks(mKeepassFinishInput)
         cancelKeepassAutoLock()
         mKeepassTarget = null
@@ -7091,7 +7140,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                                 .filter { (label, value) -> label.isNotBlank() && value.isNotBlank() }
                         mKeepassSelectionReady = true
                         scheduleKeepassAutoLock()
-                        if (isInputViewShown) syncKeepassPanel(currentInputEditorInfo)
+                        if (currentInputStarted) syncKeepassPanel(currentInputEditorInfo)
                     }
                     KeepassAutofillLock.actionLocked -> {
                         val reason = intent.getStringExtra(KeepassAutofillLock.extraLockReason)
