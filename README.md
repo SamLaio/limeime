@@ -10,7 +10,7 @@ Lime-sam-unkeepass 是以 [上游專案 LIME IME](https://github.com/lime-ime/li
 
 最低支援 Android 5.0（API 21），目標 SDK 為 36。
 
-下載 [release_remove-keepass.apk](https://github.com/SamLaio/limeime/releases/download/v0.11/release_remove-keepass.apk)。套件名稱為 `tw.idv.sam.lime.unkeepass`，可直接更新同套件的安裝，也能與舊版 `net.toload.main.hd2026` 並存。
+下載 [release_remove-keepass.apk](https://github.com/SamLaio/limeime/releases/download/v0.12/release_remove-keepass.apk)。套件名稱為 `tw.idv.sam.lime.unkeepass`，可直接更新同套件的安裝，也能與舊版 `net.toload.main.hd2026` 並存。
 
 1. 安裝 APK 並開啟 Lime-sam-unkeepass，依畫面提示到系統設定啟用鍵盤。
 2. 回到 App，將 Lime-sam-unkeepass 選為目前的輸入法。
