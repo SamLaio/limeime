@@ -126,12 +126,12 @@ open class KeyboardLayoutResourceTest {
                 if (((eventType != XmlPullParser.START_TAG) || !"Key".equals(parser.getName()))) {
                     continue
                 }
-                var value: String = parser.getAttributeValue(LIME_ATTR_NS, "codes")
+                val value: String? = parser.getAttributeValue(LIME_ATTR_NS, "codes")
                 if ((((value == null) || value.isEmpty()) || value.contains(","))) {
                     continue
                 }
                 var code: Int = Integer.parseInt(value)
-                var label: String = parser.getAttributeValue(LIME_ATTR_NS, "keyLabel")
+                val label: String? = parser.getAttributeValue(LIME_ATTR_NS, "keyLabel")
                 if ((((label != null) && (label.length == 1)) && (((code >= 'A'.code) && (code <= 'Z'.code)) || ((code >= 'a'.code) && (code <= 'z'.code))))) {
                     keys.add(KeyDefinition(code, label))
                 }
@@ -153,12 +153,12 @@ open class KeyboardLayoutResourceTest {
                 if (((eventType != XmlPullParser.START_TAG) || !"Key".equals(parser.getName()))) {
                     continue
                 }
-                var value: String = parser.getAttributeValue(LIME_ATTR_NS, "codes")
+                val value: String? = parser.getAttributeValue(LIME_ATTR_NS, "codes")
                 if ((((value == null) || value.isEmpty()) || value.contains(","))) {
                     continue
                 }
                 var code: Int = Integer.parseInt(value)
-                var label: String = parser.getAttributeValue(LIME_ATTR_NS, "keyLabel")
+                val label: String? = parser.getAttributeValue(LIME_ATTR_NS, "keyLabel")
                 if ((label == null)) {
                     continue
                 }
@@ -209,7 +209,7 @@ open class KeyboardLayoutResourceTest {
         }
     }
     private fun assertPaintAttributeUsesOnlyColor(parser: XmlPullParser, drawableId: Int, attrName: String, expectedColorId: Int): Int {
-        var value: String = parser.getAttributeValue(ANDROID_ATTR_NS, attrName)
+        val value: String? = parser.getAttributeValue(ANDROID_ATTR_NS, attrName)
         if (((value == null) || "@android:color/transparent".equals(value))) {
             return 0
         }
