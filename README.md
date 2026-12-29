@@ -12,8 +12,8 @@ Lime-Sam 是以 [上游專案 LIME IME](https://github.com/lime-ime/limeime) 為
 
 | 版本 | 下載 | 套件名稱 |
 | --- | --- | --- |
-| Lime-Sam（含 KeePass） | [release.apk](https://github.com/SamLaio/limeime/releases/download/v0.11/release.apk) | `tw.idv.sam.lime` |
-| Lime-sam-unkeepass（無 KeePass） | [release_remove-keepass.apk](https://github.com/SamLaio/limeime/releases/download/v0.11/release_remove-keepass.apk) | `tw.idv.sam.lime.unkeepass` |
+| Lime-Sam（含 KeePass） | [release.apk](https://github.com/SamLaio/limeime/releases/download/v0.12/release.apk) | `tw.idv.sam.lime` |
+| Lime-sam-unkeepass（無 KeePass） | [release_remove-keepass.apk](https://github.com/SamLaio/limeime/releases/download/v0.12/release_remove-keepass.apk) | `tw.idv.sam.lime.unkeepass` |
 
 兩版可以並存，資料和設定各自獨立。更新時請下載與已安裝版本相同套件名稱的 APK。
 

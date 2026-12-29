@@ -251,6 +251,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         private val label = editor.label?.toString()
         private val options = editor.imeOptions
         var session: InputConnection? = null
+        var selectorKeyboardVisible = false
 
         fun matches(editor: EditorInfo?): Boolean = editor != null && !app.isNullOrBlank() &&
                 app == editor.packageName && id == editor.fieldId && name == editor.fieldName && type == editor.inputType &&
@@ -730,12 +731,15 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
     }
 
     override fun onWindowHidden() {
-        if (mKeepassTarget?.session != null) {
+        val target = mKeepassTarget
+        if (target?.session != null) {
             clearKeepassSelection()
             restoreNormalKeyboardView()
-        } else if (mKeepassPanel != null) {
+        } else if (target?.selectorKeyboardVisible == true || mKeepassPanel != null) {
             // 選取畫面的舊視窗可能在原欄位啟動後才收起。
-            restoreNormalKeyboardView()
+            target?.selectorKeyboardVisible = false
+            if (mKeepassPanel != null) restoreNormalKeyboardView()
+            mKeepassAutoLockHandler.removeCallbacks(mKeepassRetry)
             mKeepassAutoLockHandler.post(mKeepassRetry)
         }
         super.onWindowHidden()
@@ -765,7 +769,7 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
                     mKeepassTarget = KeepassTarget(attribute).apply { session = ic }
                 }
             } else if (mKeepassSelectionReady) {
-                if (isInputViewShown && target.matches(attribute)) {
+                if (isInputViewShown && !target.selectorKeyboardVisible && target.matches(attribute)) {
                     // 普通情況由緊接著的 onStartInputView 接手並取消這次補試。
                     mKeepassAutoLockHandler.post(mKeepassRetry)
                 } else {
@@ -4149,7 +4153,10 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
         if (target.session == null && editor?.inputType == EditorInfo.TYPE_NULL &&
             (!mKeepassSelectionReady || editor.packageName == target.app || editor.packageName.isNullOrBlank())) return
         val matches = target.matches(editor)
-        if (!matches && target.session == null && (editor == null || editor.packageName == packageName)) return
+        if (!matches && target.session == null && (editor == null || editor.packageName == packageName)) {
+            if (editor != null) target.selectorKeyboardVisible = isInputViewShown
+            return
+        }
         if (!matches || !isKeepassImeEnabled()) {
             clearKeepassSelection()
             restoreNormalKeyboardView()
@@ -4161,13 +4168,15 @@ open class LIMEService : InputMethodService(), LIMEKeyboardBaseView.OnKeyboardAc
             return
         }
         val ic = currentInputConnection
-        if (target.session == null && (ic == null || !isInputViewShown)) {
+        // 搜尋鍵盤可能在第一次預繪之後才收起。若系統沿用視窗，等待一次後直接顯示。
+        if (!isInputViewShown || !retry) target.selectorKeyboardVisible = false
+        if (target.session == null && (ic == null || !isInputViewShown || target.selectorKeyboardVisible)) {
             // 只補試一次，若系統未開啟鍵盤，仍可點回原欄位。
             if (retry) {
                 mKeepassAutoLockHandler.removeCallbacks(mKeepassRetry)
-                mKeepassAutoLockHandler.postDelayed(mKeepassRetry, 150L)
+                mKeepassAutoLockHandler.postDelayed(mKeepassRetry, if (target.selectorKeyboardVisible) 300L else 150L)
             }
-            if (ic != null && target.matches(currentInputEditorInfo)) requestKeepassKeyboard()
+            if (ic != null && !isInputViewShown && target.matches(currentInputEditorInfo)) requestKeepassKeyboard()
             return
         }
         if (ic == null || (target.session != null && target.session !== ic)) {

@@ -4619,12 +4619,14 @@ open class LIMEServiceTest {
         var connection: InputConnection? = mock(InputConnection::class.java)
         val messages = mutableListOf<String>()
         var hidden = false
+        var showSearchKeyboard = false
         var showRequests = 0
         override fun requestKeepassKeyboard() { showRequests++ }
         override fun getCurrentInputStarted() = true
         override fun getCurrentInputConnection() = connection
         override fun getCurrentInputEditorInfo() = editor
-        override fun isInputViewShown() = !hidden && editor.packageName == "test.form"
+        override fun isInputViewShown() = !hidden && (editor.packageName == "test.form" ||
+            (showSearchKeyboard && editor.packageName == packageName))
         override fun showLimeToast(text: CharSequence?) {
             messages.add(text.toString())
         }
@@ -4867,6 +4869,63 @@ open class LIMEServiceTest {
         }
         verify(connection!!, never()).commitText(any(CharSequence::class.java), anyInt())
         verify(connection!!, never()).sendKeyEvent(any(KeyEvent::class.java))
+    }
+
+    @Test
+    fun keepassSearchKeyboardHidesAfterOriginalFieldPreDraw() = withSelectionService(onMain = false) {
+        val original = fieldInfo(-1).apply {
+            inputType = EditorInfo.TYPE_CLASS_TEXT or EditorInfo.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT or
+                EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT or EditorInfo.TYPE_TEXT_FLAG_IME_MULTI_LINE
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NEXT
+        }
+        runOnMainAndRethrow {
+            showSearchKeyboard = true
+            returnFromSelector(original)
+            // 原欄位已經過預繪，系統才通知搜尋鍵盤收起。
+            assertNull(getPrivateField<View?>(this, "mKeepassPanel"))
+            assertEquals(0, showRequests)
+            hidden = true
+            onWindowHidden()
+        }
+        runOnMainAndRethrow {
+            assertEquals(1, showRequests)
+            hidden = false
+            onStartInputView(original, false)
+            drawPanel()
+            assertNotNull(passwordButton())
+            verify(connection!!, never()).commitText(any(CharSequence::class.java), anyInt())
+            onWindowHidden()
+            assertCleared()
+        }
+    }
+
+    @Test
+    fun keepassSearchKeyboardRemainsVisibleUntilRetry() = withSelectionService {
+        showSearchKeyboard = true
+        val retry = getPrivateField<Runnable>(this, "mKeepassRetry")
+        val original = fieldInfo(-1)
+        openSelector(original)
+        onFinishInput()
+        start(original)
+        result(true)
+        assertNull(getPrivateField<View?>(this, "mKeepassPanel"))
+        retry.run()
+        drawPanel()
+        assertNotNull(passwordButton())
+        onWindowHidden()
+        assertCleared()
+
+        returnFromSelector(original)
+        start(fieldInfo(-1, "test.other"))
+        retry.run()
+        assertCleared()
+        returnFromSelector(original)
+        getPrivateField<android.content.BroadcastReceiver>(this, "mKeepassImeReceiver")
+            .onReceive(this, Intent(KeepassAutofillLock.actionLocked))
+        retry.run()
+        assertCleared()
+        assertEquals(0, showRequests)
+        verify(connection!!, never()).commitText(any(CharSequence::class.java), anyInt())
     }
 
     @Test
